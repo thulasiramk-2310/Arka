@@ -1,6 +1,7 @@
 """Exercise the login scripts without a display, user services or an installed ArkaWM."""
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import subprocess
@@ -62,6 +63,25 @@ class SessionLaunch(unittest.TestCase):
         finally:
             os.killpg(proc.pid, signal.SIGTERM)
             proc.wait(timeout=5)
+
+    def test_portal_uses_the_pinned_config_only_in_arkawm(self):
+        fake = self.bin / "xdpw"
+        executable(fake, 'echo "$*" > "$RESULT"')
+        wrapper = self.session / "arkawm-portal-wlr"
+        text = (SCRIPTS / "arkawm-portal-wlr").read_text()
+        self.assertIn("portal=/usr/libexec/xdg-desktop-portal-wlr\n", text)
+        wrapper.write_text(text.replace("portal=/usr/libexec/xdg-desktop-portal-wlr", f"portal={shlex.quote(str(fake))}", 1))
+        wrapper.chmod(0o755)
+        for desktop, expected in (("ArkaWM", "-c /etc/xdg/xdg-desktop-portal-wlr/ArkaWM"),
+                                  ("sway", ""), (None, "")):
+            with self.subTest(desktop=desktop):
+                env = self.env.copy()
+                if desktop:
+                    env["XDG_CURRENT_DESKTOP"] = desktop
+                # a user-writable config must not matter
+                env["XDG_CONFIG_HOME"] = str(self.root / "cfg")
+                subprocess.run([wrapper], env=env, check=True, timeout=5)
+                self.assertEqual(self.result.read_text().strip(), expected)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Starts the screen-share portal (xdg-desktop-portal-wlr). In an ArkaWM session it is pinned to
+# ArkaWM's own configuration under /etc: by default the portal reads
+# ~/.config/xdg-desktop-portal-wlr/ first, so a file the user (or a program running as the user)
+# can write could have switched the monitor chooser off or removed the hooks that raise the
+# "Stop sharing" marker. In any other session the portal starts as its package ships it.
+#
+# Limits, stated plainly: this stops a user-writable portal config from changing the prompt. It
+# does not defend against unsandboxed code running as the same user, which can do far more than
+# that. And the portal's restore tokens can let an app that was allowed once start the same
+# share again without a new prompt; the "Stop sharing" pill is what shows a share is running.
+portal=/usr/libexec/xdg-desktop-portal-wlr
+if [ "${XDG_CURRENT_DESKTOP:-}" = ArkaWM ]; then
+    exec "$portal" -c /etc/xdg/xdg-desktop-portal-wlr/ArkaWM "$@"
+fi
+exec "$portal" "$@"

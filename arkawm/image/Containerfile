@@ -29,6 +29,11 @@ COPY session/arkawm-session session/arkawm-startup session/arka-classic-dock /us
 COPY image/arkawm.desktop /usr/share/wayland-sessions/arkawm.desktop
 COPY session/arkawm-sharing-state /usr/libexec/arkawm/arkawm-sharing-state
 COPY session/arkawm-sharing-cleanup.conf /usr/lib/systemd/user/xdg-desktop-portal-wlr.service.d/arkawm-sharing.conf
+# The portal reads ~/.config/xdg-desktop-portal-wlr/ before /etc/xdg/..., so a user-writable file could
+# turn the monitor chooser off. In ArkaWM sessions this wrapper starts it with -c on the /etc file.
+COPY session/arkawm-portal-wlr /usr/libexec/arkawm/arkawm-portal-wlr
+COPY session/arkawm-portal-pin.conf /usr/lib/systemd/user/xdg-desktop-portal-wlr.service.d/arkawm-config.conf
+RUN grep -q '^ExecStart=/usr/libexec/xdg-desktop-portal-wlr$' /usr/lib/systemd/user/xdg-desktop-portal-wlr.service
 RUN test -x /usr/libexec/xdg-desktop-portal-wlr && test -f /usr/lib/systemd/user/xdg-desktop-portal-wlr.service
 COPY session/arkawm-screencast.conf /etc/xdg/xdg-desktop-portal-wlr/ArkaWM
 COPY session/arkawm-portals.conf /usr/share/xdg-desktop-portal/arkawm-portals.conf
