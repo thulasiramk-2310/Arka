@@ -24,6 +24,7 @@ mod dock;
 mod glass;
 mod network;
 mod panels;
+mod privacy;
 mod x11;
 
 use config::Config;
@@ -687,43 +688,12 @@ fn sparkline(ctx: &Ctx, rgb: (f64, f64, f64)) -> (gtk::DrawingArea, Rc<RefCell<V
     (area, history)
 }
 
-/// The six settings shown on the Privacy Status card. `None`: could not be read.
-type Privacy = [Option<bool>; 6];
-const PRIVACY_NAMES: [&str; 6] =
-    ["Firewall", "Encrypted DNS (DoT)", "MAC Randomization", "IPv6 Privacy", "Browser Sandbox", "Automatic Updates"];
-
-fn arkad(property: &str) -> Option<String> {
-    let out = Command::new("timeout")
-        .args(["3", "busctl", "--system", "--json=short", "get-property", "org.arka.arkad", "/org/arka/arkad", "org.arka.arkad", property])
-        .output()
-        .ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// The privacy daemon holds its name on the system bus. On a computer that is not running ArkaOS
-/// (or where the daemon is stopped) every row would only say "Unavailable".
-fn arkad_running() -> bool {
-    Command::new("timeout")
-        .args(["3", "busctl", "--system", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", "org.arka.arkad"])
-        .output()
-        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "b true")
-}
-
-/// An ArkaOS (bootc) system. Elsewhere the update timer and the image signature policy do not apply.
-/// Whether the privacy service is installed here (it may still be stopped).
-fn arkad_installed() -> bool {
-    ["/usr/lib/systemd/system/arkad.service", "/etc/systemd/system/arkad.service"].iter().any(|unit| Path::new(unit).exists())
-}
-
 fn on_image() -> bool {
     Path::new("/run/ostree-booted").exists()
 }
 
-/// Ask the privacy daemon and systemd what is configured. Slow, so it runs on its own thread.
-fn read_privacy() -> Privacy {
-    let flag = |property: &str| arkad(property).map(|json| json.contains("true"));
-    let word = |property: &str, good: &str| arkad(property).map(|json| json.contains(&format!("\"{good}\"")));
-    let updates = Command::new("timeout")
+fn automatic_updates() -> Option<bool> {
+    Command::new("timeout")
         .args(["3", "systemctl", "is-enabled", "bootc-fetch-apply-updates.timer"])
         .output()
         .ok()
@@ -731,8 +701,7 @@ fn read_privacy() -> Privacy {
             "enabled" => Some(true),
             "disabled" | "masked" => Some(false),
             _ => None,
-        });
-    [flag("Firewall"), word("DnsStatus", "Encrypted"), flag("MacRandomization"), flag("Ipv6Privacy"), word("SandboxStatus", "Active"), updates]
+        })
 }
 
 fn cpu_times() -> Option<(u64, u64)> {
@@ -784,13 +753,6 @@ fn os_version() -> String {
         .or_else(|| field("VERSION_ID="))
         .or_else(|| field("BUILD_ID=").map(|id| if id == "rolling" { "Rolling release".into() } else { id }))
         .unwrap_or_else(|| "Unknown".into())
-}
-
-/// Whether the image-signature policy on this machine asks for signatures. `None`: unreadable.
-/// This reads the policy file only; it does not check that the running system was verified.
-fn signature_policy() -> Option<bool> {
-    let policy = std::fs::read_to_string("/etc/containers/policy.json").ok()?;
-    Some(policy.contains("sigstoreSigned") || policy.contains("signedBy"))
 }
 
 /// Load a wallpaper at screen width and grade the picture itself: soften, then saturation,
@@ -890,15 +852,12 @@ struct Live {
     pill_text: gtk::Label,
     date: gtk::Label,
     clock: gtk::Label,
-    count: gtk::Label,
     privacy_rows: Vec<(gtk::Image, gtk::Label)>,
     privacy_lines: Vec<gtk::Box>,
     privacy_note: gtk::Label,
-    signature_row: gtk::Box,
     checked: gtk::Label,
     health: Vec<(gtk::Label, gtk::DrawingArea, Rc<RefCell<VecDeque<f64>>>)>,
     updates: gtk::Label,
-    signature: gtk::Label,
 }
 
 fn layer_window(app: &gtk::Application, class: &str, layer: Layer) -> gtk::ApplicationWindow {
@@ -1753,13 +1712,10 @@ fn build(app: &gtk::Application) {
     };
 
     let (privacy_card, privacy_head, privacy_close) = card("Privacy Status", 5.0, "privacy");
-    let count = gtk::Label::new(Some(""));
-    count.add_css_class("title");
-    privacy_head.append(&count);
     privacy_head.append(&privacy_close);
     let mut privacy_rows = Vec::new();
     let mut privacy_lines = Vec::new();
-    for name in PRIVACY_NAMES {
+    for name in privacy::NAMES {
         let row = gtk::Box::new(Orientation::Horizontal, ctx.px(14.0));
         row.add_css_class("row");
         let mark = ctx.icon("status-unknown", 21.0);
@@ -1775,12 +1731,7 @@ fn build(app: &gtk::Application) {
         privacy_rows.push((mark, status));
         privacy_lines.push(row);
     }
-    let privacy_note = gtk::Label::new(Some(if arkad_installed() {
-        "The ArkaOS privacy service is installed but not running, so these settings cannot be checked. Start it with: sudo systemctl start arkad"
-    } else {
-        "The ArkaOS privacy service is not installed on this computer, so these settings cannot be checked here."
-    }
-    ));
+    let privacy_note = gtk::Label::new(Some("Waiting for a recent check from the privacy service."));
     privacy_note.add_css_class("dim");
     privacy_note.set_wrap(true);
     privacy_note.set_xalign(0.0);
@@ -1858,18 +1809,6 @@ fn build(app: &gtk::Application) {
         version_row.append(&open);
     }
     updates_card.append(&version_row);
-    let signature_row = gtk::Box::new(Orientation::Horizontal, 0);
-    let signature_name = gtk::Label::new(Some("Signature policy"));
-    signature_name.add_css_class("dim");
-    signature_name.set_hexpand(true);
-    signature_name.set_xalign(0.0);
-    signature_name.set_margin_start(ctx.px(35.0));
-    signature_name.set_tooltip_text(Some("Whether this computer's image policy asks for signed system images"));
-    signature_row.append(&signature_name);
-    let signature = gtk::Label::new(Some("–"));
-    signature.add_css_class("row");
-    signature_row.append(&signature);
-    updates_card.append(&signature_row);
     aside.append(&updates_card);
     if cfg.on("show.cards") {
         // The cards keep to the right edge of the screen. They move when dragged anywhere but on a
@@ -2110,6 +2049,8 @@ fn build(app: &gtk::Application) {
     let pill_text = gtk::Label::new(Some("Checking…"));
     pill_row.append(&pill_text);
     pill.set_child(Some(&pill_row));
+    pill.set_sensitive(!privacy_app.is_empty());
+    pill.set_tooltip_text(Some("Open Privacy Dashboard"));
     pill.connect_clicked(move |_| run(&privacy_app));
     right.append(&pill);
     let date = gtk::Label::new(None);
@@ -2293,7 +2234,7 @@ fn build(app: &gtk::Application) {
     shell.start();
 
     // ───── Live values ─────
-    let live = Rc::new(Live { pill_dot, pill_text, date, clock, count, privacy_rows, privacy_lines, privacy_note, signature_row, checked, health, updates, signature });
+    let live = Rc::new(Live { pill_dot, pill_text, date, clock, privacy_rows, privacy_lines, privacy_note, checked, health, updates });
 
     let tick_clock = {
         let live = live.clone();
@@ -2311,94 +2252,80 @@ fn build(app: &gtk::Application) {
     });
 
     // Privacy settings are read on another thread every 30 seconds.
-    let (send, receive) = mpsc::channel::<(bool, Privacy)>();
+    let (send, receive) = mpsc::channel();
     std::thread::spawn(move || loop {
-        let running = arkad_running();
-        let privacy = read_privacy();
-        if send.send((running, privacy)).is_err() {
+        if send.send((privacy::read(), automatic_updates())).is_err() {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_secs(30));
+        std::thread::sleep(std::time::Duration::from_secs(privacy::POLL));
     });
 
     let mut last_cpu = cpu_times();
     let icons = ctx.clone();
-    let mut checked_at: Option<std::time::Instant> = None;
-    let mut service_found = true;
     let glass = frost.clone();
     let mut ticks = 0u32;
+    let mut latest: Option<privacy::Snapshot> = None;
+    let mut was_fresh = false;
     let tick = move || {
-        while let Ok((running, privacy)) = receive.try_recv() {
-            checked_at = Some(std::time::Instant::now());
-            service_found = running;
-            // Without the service, six "Unavailable" rows read as six failures. One line says why.
-            let resized = live.privacy_note.is_visible() == running || live.signature_row.is_visible() != on_image();
-            for line in &live.privacy_lines {
-                line.set_visible(running);
-            }
-            live.privacy_note.set_visible(!running);
-            live.signature_row.set_visible(on_image());
-            if resized {
-                // The glass behind the cards follows their new height once they are laid out again.
-                let glass = glass.clone();
-                glib::timeout_add_local_once(std::time::Duration::from_millis(120), move || glass.queue_draw());
-            }
-            let good = privacy.iter().filter(|v| **v == Some(true)).count();
-            let known = privacy.iter().filter(|v| v.is_some()).count();
-            for ((mark, status), value) in live.privacy_rows.iter().zip(privacy) {
-                let (text, class, icon) = match value {
-                    Some(true) => ("Configured", "ok", "check-green"),
-                    Some(false) => ("Needs attention", "warn", "status-warn"),
-                    None => ("Unavailable", "dim", "status-unknown"),
-                };
-                status.set_text(text);
-                for old in ["ok", "warn", "dim"] {
-                    status.remove_css_class(old);
-                }
-                status.add_css_class(class);
-                mark.set_from_file(Some(icons.cfg.file(&format!("{icon}.svg"))));
-            }
-            // The count and the pill never claim more than was actually read.
-            if !running {
-                live.count.set_text("");
-                live.pill_text.set_text("Privacy service not running");
-                live.pill_dot.add_css_class("off");
-            } else if known == 0 {
-                live.count.set_text("");
-                live.pill_text.set_text("Status unavailable");
-                live.pill_dot.add_css_class("off");
-            } else {
-                live.count.set_text(&format!("{good}/6"));
-                if good == 6 {
-                    live.pill_text.set_text("All 6 Configured");
-                    live.pill_dot.remove_css_class("off");
-                } else {
-                    live.pill_text.set_text(&format!("{good} of 6 Configured"));
-                    live.pill_dot.add_css_class("off");
-                }
-            }
-            icons.show_verified(running && good == 6);
-            live.updates.set_text(match privacy[5] {
+        let mut changed = false;
+        while let Ok((sample, updates)) = receive.try_recv() {
+            changed = true;
+            latest = sample;
+            live.updates.set_text(match updates {
                 Some(true) => "Automatic updates on",
                 Some(false) => "Automatic updates off",
                 None if !on_image() => "ArkaOS updates do not apply here",
                 None => "Update status unavailable",
             });
-            // what the policy file says, not a claim that this system was verified
-            live.signature.set_text(match signature_policy() {
-                Some(true) => "Signatures required",
-                Some(false) => "Not required",
-                None => "Unavailable",
-            });
         }
-        // without the service nothing was checked, only looked for
-        let what = if service_found { "Last checked" } else { "Looked for the service" };
-        live.checked.set_text(&match checked_at.map(|at| at.elapsed().as_secs()) {
-            None => "Not checked yet".to_string(),
-            // whole minutes: a number counting up every second is motion on a resting screen
-            Some(s) if s < 60 => format!("{what}: just now"),
-            Some(s) if s < 120 => format!("{what}: 1 min ago"),
-            Some(s) => format!("{what}: {} min ago", s / 60),
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        let fresh = latest.as_ref().is_some_and(|sample| sample.fresh(now));
+        if changed || fresh != was_fresh {
+            use privacy::Setting;
+            was_fresh = fresh;
+            let resized = live.privacy_note.is_visible() == fresh;
+            for line in &live.privacy_lines {
+                line.set_visible(fresh);
+            }
+            live.privacy_note.set_visible(!fresh);
+            if resized {
+                let glass = glass.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(120), move || glass.queue_draw());
+            }
+            let rows = latest.as_ref().filter(|_| fresh).map_or([Setting::Unknown; 6], |sample| sample.rows);
+            for ((mark, status), value) in live.privacy_rows.iter().zip(rows) {
+                let (text, class, icon) = match value {
+                    Setting::Configured => ("Configured", "ok", "check-green"),
+                    Setting::Attention => ("Needs attention", "warn", "status-warn"),
+                    Setting::Exception => ("Off on this network", "dim", "status-unknown"),
+                    Setting::Unknown => ("Unavailable", "dim", "status-unknown"),
+                };
+                status.set_text(text);
+                for old in ["ok", "warn", "dim"] { status.remove_css_class(old); }
+                status.add_css_class(class);
+                mark.set_from_file(Some(icons.cfg.file(&format!("{icon}.svg"))));
+            }
+            let good = rows.iter().filter(|&&s| s == Setting::Configured).count();
+            let all_good = good == rows.len();
+            icons.show_verified(all_good);
+            let dot = &live.pill_dot;
+            dot.remove_css_class("attention");
+            dot.remove_css_class("off");
+            if all_good {
+                live.pill_text.set_text("Privacy configured");
+            } else if rows.contains(&Setting::Attention) {
+                live.pill_text.set_text("Privacy needs attention");
+                dot.add_css_class("attention");
+            } else {
+                live.pill_text.set_text(if rows.contains(&Setting::Unknown) { "Privacy status unknown" } else { "DNS exception active" });
+                dot.add_css_class("off");
+            }
+        }
+        let age = latest.as_ref().and_then(|sample| sample.age(now));
+        live.checked.set_text(&match age {
+            None => "Last check unavailable".to_string(),
+            Some(0..=59) => "Checked just now".to_string(),
+            Some(s) => format!("Checked {} min ago", s / 60),
         });
 
         let cpu = cpu_times();
