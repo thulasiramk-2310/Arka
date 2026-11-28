@@ -6,6 +6,8 @@
 #   firefox [args]      — launch Firefox in the sandbox
 #   firefox --shell     — open bash in the IDENTICAL sandbox (isolation testing)
 #   firefox --shell -c 'cmd'  — run cmd in the identical sandbox non-interactively
+#   firefox --portal-check    — in the identical sandbox, check that a file dialog
+#                               request reaches the desktop portal (PASS or FAIL)
 #
 # Isolation model:
 #   - /home entirely hidden (tmpfs); ~/Downloads re-exposed via bind, and files
@@ -53,9 +55,23 @@ PROXY_DIR="/run/user/${UID}/arkaos-firefox"
 PORTAL_ARGS=()
 PROXY_PID=
 PROXY_SOCK=
+# xdg-desktop-portal (1.22) accepts a process as a sandboxed app only when it
+# finds, next to the /.flatpak-info of the process on the bus, the file
+# $XDG_RUNTIME_DIR/.flatpak/<instance-id>/bwrapinfo.json that flatpak writes. It
+# holds the pid (in the host's pid namespace) of the sandbox the app runs in. The
+# proxy's sandbox is that sandbox, so this wrapper writes the file from bubblewrap's
+# own --info-fd. The instance id is unique per run, so a second browser window
+# never removes this one's file.
+FLATPAK_DIR="/run/user/${UID}/.flatpak"
+INFO_DIR=
 cleanup() {
     [[ -z "$PROXY_PID" ]] || kill "$PROXY_PID" 2>/dev/null || true
     [[ -z "$PROXY_SOCK" ]] || rm -f -- "$PROXY_SOCK"
+    # Only this run's own folder: its name is set below and holds nothing else.
+    if [[ -n "$INFO_DIR" ]]; then
+        rm -f -- "$INFO_DIR/bwrapinfo.json" "$INFO_DIR/bwrapinfo.new"
+        rmdir -- "$INFO_DIR" 2>/dev/null || true
+    fi
 }
 start_portal_proxy() {
     [[ -x /usr/bin/xdg-dbus-proxy && -S "$HOST_BUS" ]] || return 0
@@ -71,6 +87,21 @@ start_portal_proxy() {
         [[ "$pid" =~ ^[0-9]+$ ]] || continue
         kill -0 "$pid" 2>/dev/null || rm -f -- "$old"
     done
+    # The portal's per-run folder. Folders left behind by launches that were killed.
+    [[ ! -L "$FLATPAK_DIR" ]] || { echo 'firefox: the portal instance folder is a link; using the browser file dialog' >&2; return 0; }
+    mkdir -m 0700 -- "$FLATPAK_DIR" 2>/dev/null || [[ -d "$FLATPAK_DIR" ]] || {
+        echo 'firefox: the portal instance folder could not be made; using the browser file dialog' >&2; return 0;
+    }
+    [[ -O "$FLATPAK_DIR" ]] || { echo 'firefox: the portal instance folder belongs to another user; using the browser file dialog' >&2; return 0; }
+    for old in "$FLATPAK_DIR"/ff-sandbox-*; do
+        [[ -d "$old" && ! -L "$old" ]] || continue
+        pid="${old##*/ff-sandbox-}"
+        pid="${pid%-*}"
+        [[ "$pid" =~ ^[0-9]+$ ]] || continue
+        kill -0 "$pid" 2>/dev/null && continue
+        rm -f -- "$old/bwrapinfo.json" "$old/bwrapinfo.new"
+        rmdir -- "$old" 2>/dev/null || true
+    done
     # The document portal folder for this app id must exist, or picked files
     # would not reach the browser. Asking the portal for its mount point starts
     # it if it is not running; the by-app folder is made when it is looked up.
@@ -82,6 +113,13 @@ start_portal_proxy() {
     fi
     local sock="$PROXY_DIR/proxy-$$"
     rm -f -- "$sock"
+    # The instance id is in /.flatpak-info and names the folder the portal reads.
+    local instance="ff-sandbox-$$-${EPOCHREALTIME/./}"
+    local info_dir="$FLATPAK_DIR/$instance"
+    mkdir -m 0700 -- "$info_dir" 2>/dev/null || {
+        echo 'firefox: the portal instance folder could not be made; using the browser file dialog' >&2; return 0;
+    }
+    INFO_DIR="$info_dir"
     local rules=(
         --filter
         '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.*@/org/freedesktop/portal/desktop'
@@ -95,7 +133,7 @@ start_portal_proxy() {
 name=$APP_ID
 
 [Instance]
-instance-id=$$
+instance-id=$instance
 "
     local proxy_bwrap=(
         --clearenv
@@ -109,6 +147,7 @@ instance-id=$$
         --ro-bind "$HOST_BUS" "$HOST_BUS"
         --bind "$PROXY_DIR" "$PROXY_DIR"
         --ro-bind-data 6 /.flatpak-info
+        --info-fd 8
         --unshare-pid
         --unshare-ipc
         --unshare-uts
@@ -119,8 +158,9 @@ instance-id=$$
     )
     # The proxy writes one byte to stdout (--fd=1) when it is listening and
     # stops when this end of the pipe closes, which happens when we exit.
+    # Descriptor 8 is bubblewrap's status report; only the proxy's bubblewrap gets it.
     exec 7< <(exec bwrap "${proxy_bwrap[@]}" /usr/bin/xdg-dbus-proxy --fd=1 \
-              "unix:path=$HOST_BUS" "$sock" "${rules[@]}")
+              "unix:path=$HOST_BUS" "$sock" "${rules[@]}" 8>"$info_dir/bwrapinfo.new")
     PROXY_PID=$!
     exec 6<&-
     PROXY_SOCK="$sock"
@@ -129,6 +169,21 @@ instance-id=$$
         cleanup
         PROXY_PID=
         PROXY_SOCK=
+        exec 7<&-
+        return 0
+    fi
+    # Self-test: the portal can identify this app only with the file in place, and
+    # it names a sandbox that is still running. Without it the file dialog would
+    # fail inside the browser with nothing said, so say so and use the browser's own.
+    local child
+    child="$(grep -o '"child-pid": *[0-9][0-9]*' -- "$info_dir/bwrapinfo.new" 2>/dev/null | grep -o '[0-9][0-9]*$' || true)"
+    if [[ ! "$child" =~ ^[0-9]+$ ]] || [[ ! -d "/proc/$child" ]] ||
+       ! mv -f -- "$info_dir/bwrapinfo.new" "$info_dir/bwrapinfo.json"; then
+        echo 'firefox: the portal proxy did not report its sandbox; using the browser file dialog' >&2
+        cleanup
+        PROXY_PID=
+        PROXY_SOCK=
+        INFO_DIR=
         exec 7<&-
         return 0
     fi
@@ -232,6 +287,29 @@ BWRAP_ARGS=(
     --new-session
     --die-with-parent
 )
+
+if [[ "${1:-}" == "--portal-check" ]]; then
+    shift
+    (( ${#PORTAL_ARGS[@]} )) || { echo 'FAIL: no portal proxy was started (see the message above)' >&2; exit 1; }
+    # Asks the portal for a file dialog with an option it rejects. A portal that does
+    # not know the app answers AccessDenied before it looks at the options; one that
+    # does answers InvalidArgs, and no dialog is opened.
+    # The script is for the shell inside the sandbox: nothing in it should expand here.
+    # shellcheck disable=SC2016
+    launch /bin/bash -c '
+        dest=org.freedesktop.portal.Desktop
+        obj=/org/freedesktop/portal/desktop
+        out="$(gdbus call --session --dest "$dest" --object-path "$obj" --method org.freedesktop.DBus.Properties.Get org.freedesktop.portal.FileChooser version 2>&1)" ||
+            { echo "FAIL: the portal does not answer: $out"; exit 1; }
+        echo "FileChooser version: $out"
+        out="$(gdbus call --session --dest "$dest" --object-path "$obj" --method org.freedesktop.portal.FileChooser.OpenFile "" "check" "{\"modal\": <\"x\">}" 2>&1)" || true
+        case "$out" in
+            *AccessDenied*) echo "FAIL: the portal does not accept the browser as an app: $out"; exit 1 ;;
+            *) echo "PASS: the file dialog request reached the portal ($out)" ;;
+        esac
+    '
+    exit
+fi
 
 if [[ "${1:-}" == "--shell" ]]; then
     shift
