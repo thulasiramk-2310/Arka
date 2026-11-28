@@ -1,8 +1,7 @@
 //! arka-lock: the ArkaWM lock screen.
 //!
 //! Locks through ext-session-lock (gtk4-layer-shell's session lock), so the compositor keeps the
-//! screen locked even if this program crashes. Every screen shows the wallpaper, the time and the
-//! date; the first one also shows who is signed in and the password box. The password is checked
+//! screen locked even if this program crashes. Every screen shows the wallpaper, clock and password box. The password is checked
 //! with PAM, off the main thread, so the clock keeps ticking while PAM makes a wrong guess wait.
 //!
 //! The look comes from the desktop shell: arka-desk writes the current wallpaper, font and colours
@@ -14,6 +13,9 @@
 //! `arka-lock --greeter` is the sign-in screen instead: the same card, started by greetd before
 //! anyone has signed in (see greet.rs).
 
+extern crate gtk;
+#[path = "../../common/accessibility.rs"]
+mod accessibility;
 mod greet;
 mod greetd;
 mod pam;
@@ -270,8 +272,9 @@ fn now(format: &str) -> String {
     glib::DateTime::now_local().ok().and_then(|t| t.format(format).ok()).map(|s| s.to_string()).unwrap_or_default()
 }
 
-/// The password box and what goes with it, on the first screen only.
+/// A password form for one monitor.
 struct Form {
+    access: Rc<accessibility::Controls>,
     /// The window the form is on: marked "leaving" for the short exit before unlocking.
     window: gtk::Window,
     /// The round badge and the name under it (the sign-in screen changes them for another user).
@@ -302,7 +305,7 @@ fn start(app: &gtk::Application, failed: Rc<Cell<bool>>) {
     // The frosted copy is made after the screens are up: the lock screen covers the desktop as
     // fast as it can, and the card is still fading in when the glass arrives.
     let soft: Rc<RefCell<Option<gtk::cairo::ImageSurface>>> = Rc::default();
-    let frosts: Rc<RefCell<Vec<gtk::DrawingArea>>> = Rc::default();
+    let frosts: Rc<RefCell<Vec<glib::WeakRef<gtk::DrawingArea>>>> = Rc::default();
     let css = gtk::CssProvider::new();
     css.load_from_string(&look.css());
     if let Some(display) = gdk::Display::default() {
@@ -311,26 +314,29 @@ fn start(app: &gtk::Application, failed: Rc<Cell<bool>>) {
 
     let lock = Lock::new();
     let person = Rc::new(person());
-    let form: Rc<RefCell<Option<Rc<Form>>>> = Rc::default();
-    let clocks: Rc<RefCell<Vec<(gtk::Label, gtk::Label)>>> = Rc::default();
+    let checking = Rc::new(Cell::new(false));
+    let clocks: Rc<RefCell<Vec<(glib::WeakRef<gtk::Label>, glib::WeakRef<gtk::Label>)>>> = Rc::default();
     // keeps the app alive while the windows come and go
     let hold = app.hold();
 
     {
-        let (app, look, person, form, clocks, soft, frosts) =
-            (app.clone(), look.clone(), person.clone(), form.clone(), clocks.clone(), soft.clone(), frosts.clone());
+        let (app, look, person, checking, clocks, soft, frosts) =
+            (app.clone(), look.clone(), person.clone(), checking.clone(), clocks.clone(), soft.clone(), frosts.clone());
         lock.connect_monitor(move |lock, monitor| {
-            let with_form = form.borrow().is_none();
+
             let height = monitor.geometry().height();
-            let (window, time, date, built) = screen(&app, &look, &person, &soft, height, with_form);
-            if let Some(built) = &built {
-                frosts.borrow_mut().push(built.frost.clone());
-            }
-            if let Some(built) = built {
-                wire(lock, &built, &person);
-                *form.borrow_mut() = Some(built);
-            }
-            clocks.borrow_mut().push((time, date));
+            let (window, time, date, form) = screen(&app, &look, &person, &soft, height, false);
+            frosts.borrow_mut().push(form.frost.downgrade());
+            wire(lock, &form, &person, checking.clone());
+            // Keep this monitor's form until the lock library removes its window.
+            let live = RefCell::new(Some(form));
+            window.connect_unmap(move |_| {
+                if let Some(form) = live.take() {
+                    form.entry.set_text("");
+                    disarm(&form);
+                }
+            });
+            clocks.borrow_mut().push((time.downgrade(), date.downgrade()));
             lock.assign_window_to_monitor(&window, monitor);
             window.present();
         });
@@ -366,14 +372,16 @@ fn start(app: &gtk::Application, failed: Rc<Cell<bool>>) {
     glib::timeout_add_seconds_local(1, move || {
         let _ = &keep;
         let (time, date) = (now("%H:%M"), now("%A, %-d %B"));
-        for (t, d) in clocks.borrow().iter() {
+        clocks.borrow_mut().retain(|(t, d)| {
+            let (Some(t), Some(d)) = (t.upgrade(), d.upgrade()) else { return false };
             if t.text() != time {
                 t.set_text(&time);
             }
             if d.text() != date {
                 d.set_text(&date);
             }
-        }
+            true
+        });
         glib::ControlFlow::Continue
     });
 
@@ -381,7 +389,7 @@ fn start(app: &gtk::Application, failed: Rc<Cell<bool>>) {
         let (soft, frosts, look) = (soft.clone(), frosts.clone(), look.clone());
         glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
             *soft.borrow_mut() = softened(look.get("wallpaper"));
-            for frost in frosts.borrow().iter() {
+            for frost in frosts.borrow_mut().drain(..).filter_map(|f| f.upgrade()) {
                 frost.queue_draw();
             }
         });
@@ -402,8 +410,8 @@ fn screen(
     person: &Person,
     soft: &Rc<RefCell<Option<gtk::cairo::ImageSurface>>>,
     height: i32,
-    with_form: bool,
-) -> (gtk::Window, gtk::Label, gtk::Label, Option<Rc<Form>>) {
+    greeter: bool,
+) -> (gtk::Window, gtk::Label, gtk::Label, Rc<Form>) {
     let window = gtk::Window::builder().css_classes(["lock", "waiting"]).build();
     arrive(&window);
     let overlay = gtk::Overlay::new();
@@ -428,8 +436,8 @@ fn screen(
     clockblock.append(&date);
     column.append(&clockblock);
 
-    let mut built = None;
-    if with_form {
+    let built;
+    {
         let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["cardbody"]).build();
         let avatar = gtk::Label::builder().label(initial(&person.shown)).css_classes(["avatar"]).halign(gtk::Align::Center).build();
         avatar.set_accessible_role(gtk::AccessibleRole::Presentation);
@@ -457,8 +465,9 @@ fn screen(
         let card = gtk::Overlay::builder().css_classes(["card"]).halign(gtk::Align::Center).overflow(gtk::Overflow::Hidden).build();
         let frost = gtk::DrawingArea::new();
         frost.set_draw_func({
-            let (soft, window) = (soft.clone(), window.clone());
+            let (soft, window) = (soft.clone(), window.downgrade());
             move |area, cr, _, _| {
+                let Some(window) = window.upgrade() else { return };
                 let soft = soft.borrow();
                 let Some(surface) = soft.as_ref() else { return };
                 let (ww, wh) = (window.width() as f64, window.height() as f64);
@@ -484,7 +493,13 @@ fn screen(
         column.append(&low_room);
 
         let battery = battery(look);
+        let access = accessibility::Controls::new(greeter);
+        access.panel.set_halign(gtk::Align::Start);
+        access.panel.set_valign(gtk::Align::Start);
+        access.panel.set_margin_top(12);
+        access.panel.set_margin_start(12);
         let form = Rc::new(Form {
+            access: access.clone(),
             window: window.clone(),
             avatar,
             name,
@@ -501,9 +516,27 @@ fn screen(
         });
         overlay.add_overlay(&battery);
         overlay.add_overlay(&power_row(look, &form));
-        built = Some(form);
+        built = form;
     }
     overlay.add_overlay(&column);
+    overlay.add_overlay(&built.access.panel);
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let menu = built.access.button.clone();
+    let password = built.entry.clone();
+    keys.connect_key_pressed(move |_, key, _, mods| {
+        if key == gdk::Key::Escape && menu.is_active() {
+            menu.set_active(false);
+            password.grab_focus();
+            return glib::Propagation::Stop;
+        }
+        if key == gdk::Key::a && mods.contains(gdk::ModifierType::ALT_MASK) {
+            menu.set_active(!menu.is_active());
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    window.add_controller(keys);
     window.set_child(Some(&overlay));
     (window, time, date, built)
 }
@@ -560,12 +593,13 @@ fn idle_note(form: &Form) {
     say(form, if caps { "Caps Lock is on" } else { "" }, false);
 }
 
-fn wire(lock: &Lock, form: &Rc<Form>, person: &Rc<Person>) {
+fn wire(lock: &Lock, form: &Rc<Form>, person: &Rc<Person>, checking: Rc<Cell<bool>>) {
     let submit = {
-        let (lock, form, person) = (lock.clone(), form.clone(), person.clone());
+        let (lock, form, person) = (lock.clone(), Rc::downgrade(form), person.clone());
         move || {
+            let Some(form) = form.upgrade() else { return };
             let password = form.entry.text().to_string();
-            if form.busy.get() || password.is_empty() {
+            if password.is_empty() || checking.replace(true) {
                 return;
             }
             form.busy.set(true);
@@ -575,7 +609,7 @@ fn wire(lock: &Lock, form: &Rc<Form>, person: &Rc<Person>) {
             say(&form, "Checking…", false);
             let login = person.login.clone();
             let check = gio::spawn_blocking(move || check(&login, &password));
-            let (lock, form) = (lock.clone(), form.clone());
+            let (lock, form, checking) = (lock.clone(), form.clone(), checking.clone());
             glib::spawn_future_local(async move {
                 let said = match check.await {
                     Ok(Ok(())) => {
@@ -586,6 +620,7 @@ fn wire(lock: &Lock, form: &Rc<Form>, person: &Rc<Person>) {
                     Ok(Err(said)) => said,
                     Err(_) => None,
                 };
+                checking.set(false);
                 form.busy.set(false);
                 form.field.remove_css_class("busy");
                 shake(&form);
@@ -611,8 +646,9 @@ fn wire_form(form: &Rc<Form>, submit: Rc<dyn Fn()>) {
     }
     form.go.connect_clicked(move |_| submit());
     {
-        let form_ref = form.clone();
+        let form_ref = Rc::downgrade(form);
         form.entry.connect_changed(move |_| {
+            let Some(form_ref) = form_ref.upgrade() else { return };
             if !form_ref.busy.get() {
                 idle_note(&form_ref);
             }
@@ -621,8 +657,9 @@ fn wire_form(form: &Rc<Form>, submit: Rc<dyn Fn()>) {
     // Esc clears what was typed.
     let keys = gtk::EventControllerKey::new();
     {
-        let form = form.clone();
+        let form = Rc::downgrade(form);
         keys.connect_key_pressed(move |_, key, _, _| {
+            let Some(form) = form.upgrade() else { return glib::Propagation::Proceed };
             if key == gdk::Key::Escape && !form.busy.get() {
                 form.entry.set_text("");
                 return glib::Propagation::Stop;
@@ -651,8 +688,9 @@ fn wire_form(form: &Rc<Form>, submit: Rc<dyn Fn()>) {
         form.entry.add_controller(focus);
     }
     if let Some(keyboard) = gdk::Display::default().and_then(|d| d.default_seat()).and_then(|s| s.keyboard()) {
-        let form = form.clone();
+        let form = Rc::downgrade(form);
         keyboard.connect_caps_lock_state_notify(move |_| {
+            let Some(form) = form.upgrade() else { return };
             if !form.busy.get() {
                 idle_note(&form);
             }
@@ -660,8 +698,10 @@ fn wire_form(form: &Rc<Form>, submit: Rc<dyn Fn()>) {
     }
     if let Some(keyboard) = gdk::Display::default().and_then(|d| d.default_seat()).and_then(|s| s.keyboard()) {
         show_layout(form, &keyboard);
-        let form = form.clone();
-        keyboard.connect_active_layout_index_notify(move |keyboard| show_layout(&form, keyboard));
+        let form = Rc::downgrade(form);
+        keyboard.connect_active_layout_index_notify(move |keyboard| {
+            if let Some(form) = form.upgrade() { show_layout(&form, keyboard); }
+        });
     }
     idle_note(form);
     form.entry.grab_focus();
@@ -748,8 +788,9 @@ fn power_row(look: &Look, form: &Rc<Form>) -> gtk::Box {
         let button = gtk::Button::builder().css_classes(["power"]).tooltip_text(name).focus_on_click(false).build();
         button.set_child(Some(&look.icon(icon, 18)));
         button.update_property(&[gtk::accessible::Property::Label(name)]);
-        let form = form.clone();
+        let form = Rc::downgrade(form);
         button.connect_clicked(move |button| {
+            let Some(form) = form.upgrade() else { return };
             let ready = !confirm || form.armed.borrow().as_ref().is_some_and(|(armed, _)| armed == button);
             disarm(&form);
             form.entry.grab_focus();

@@ -230,8 +230,7 @@ fn start(app: &gtk::Application) {
     let first = people.get(who.get()).map(|p| Person { login: p.login.clone(), shown: p.shown.clone() });
     let shown = first.unwrap_or(Person { login: String::new(), shown: "ArkaOS".into() });
     let soft: Rc<RefCell<Option<gtk::cairo::ImageSurface>>> = Rc::default();
-    let (window, time, date, built) = screen(app, &look, &shown, &soft, height, true);
-    let Some(form) = built else { return };
+    let (window, time, date, form) = screen(app, &look, &shown, &soft, height, true);
     window.set_application(Some(app));
     window.set_title(Some("Sign in"));
     window.fullscreen();
@@ -322,7 +321,8 @@ fn start(app: &gtk::Application) {
             form.go.set_sensitive(false);
             say(&form, "Signing in…", false);
             let login = person.login.clone();
-            let env = session_env(&session);
+            let mut env = session_env(&session);
+            env.push(format!("ARKAWM_LOGIN_ACCESS={}", form.access.prefs().bits()));
             let check = {
                 let (login, command) = (login.clone(), session.command.clone());
                 gio::spawn_blocking(move || ask_greetd(&login, &password, &command, &env))

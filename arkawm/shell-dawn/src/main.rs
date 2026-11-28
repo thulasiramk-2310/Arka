@@ -24,6 +24,8 @@ mod dock;
 mod glass;
 mod network;
 mod panels;
+#[path = "../../common/accessibility.rs"]
+mod accessibility;
 mod privacy;
 mod x11;
 

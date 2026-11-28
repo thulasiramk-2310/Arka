@@ -160,6 +160,7 @@ fn wake() {
 }
 
 pub struct Shell {
+    _access: Rc<crate::accessibility::Controls>,
     ctx: Rc<Ctx>,
     socket: RefCell<Option<UnixStream>>,
     sender: mpsc::Sender<Event>,
@@ -396,7 +397,10 @@ impl Shell {
 
         // Quick settings.
         let quick_page = page("quick");
-        quick_page.append(&head("Quick settings"));
+        let access = crate::accessibility::Controls::new(false);
+        let quick_head = head("Quick settings");
+        quick_head.append(&access.panel);
+        quick_page.append(&quick_head);
         let volume = gtk::Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 1.0);
         let brightness = gtk::Scale::with_range(Orientation::Horizontal, 5.0, 100.0, 1.0);
         let wifi = gtk::Switch::new();
@@ -773,6 +777,7 @@ impl Shell {
         toast.set_child(Some(&toast_box));
 
         let shell = Rc::new(Self {
+            _access: access,
             ctx,
             socket: RefCell::new(None),
             sender,
