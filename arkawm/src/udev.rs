@@ -433,6 +433,14 @@ fn draw_output(state: &mut ArkaWm, renderer: &mut GlesRenderer, screen: &mut Scr
 }
 
 impl ArkaWm {
+    /// A layer surface that arrived while no monitor was connected: mapped by the next scan.
+    pub fn park_layer(&mut self, layer: smithay::desktop::LayerSurface) {
+        match self.udev.as_mut() {
+            Some(udev) => udev.layers_without_output.push(layer),
+            None => layer.layer_surface().send_close(),
+        }
+    }
+
     /// Ctrl+Alt+F-key: hand the screen to another console.
     pub fn switch_console(&mut self, number: i32) {
         if let Some(udev) = self.udev.as_mut() {

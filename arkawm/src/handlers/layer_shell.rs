@@ -37,6 +37,10 @@ impl WlrLayerShellHandler for ArkaWm {
             .and_then(Output::from_resource)
             .or_else(|| self.space.outputs().next().cloned())
         else {
+            // No monitor right now (all unplugged): keep the surface; the next scan maps it.
+            let layer = LayerSurface::new(surface, namespace);
+            if wl_output.is_some() { layer.user_data().insert_if_missing(|| super::ExplicitOutput); }
+            self.park_layer(layer);
             return;
         };
         let mut map = layer_map_for_output(&output);
