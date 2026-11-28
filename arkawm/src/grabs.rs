@@ -348,6 +348,25 @@ mod tests {
     }
 
     #[test]
+    fn snapped_corners_stay_inside_small_and_odd_outputs() {
+        for width in 1..70 {
+            for height in 1..70 {
+                let area = Rectangle::new((-30, 40).into(), (width, height).into());
+                let tl = ArkaWm::snap_rect(Snap::TopLeft, area);
+                let br = ArkaWm::snap_rect(Snap::BottomRight, area);
+                for rect in [tl, br] {
+                    assert!(rect.size.w > 0 && rect.size.h > 0);
+                    assert!(rect.loc.x >= -30 && rect.loc.y >= 40);
+                    assert!(rect.loc.x + rect.size.w <= -30 + width);
+                    assert!(rect.loc.y + rect.size.h <= 40 + height);
+                }
+                assert_eq!(tl.loc.x + 30, -30 + width - (br.loc.x + br.size.w));
+                assert_eq!(tl.loc.y - 40, 40 + height - (br.loc.y + br.size.h));
+            }
+        }
+    }
+
+    #[test]
     fn halves_fill_the_area_with_gaps() {
         let area = Rectangle::new((0, 40).into(), (1440, 860).into());
         let left = ArkaWm::snap_rect(Snap::Left, area);

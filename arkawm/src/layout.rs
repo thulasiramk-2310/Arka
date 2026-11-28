@@ -344,22 +344,31 @@ impl ArkaWm {
 
     /// The rectangle a snapped window takes inside `area`.
     pub fn snap_rect(snap: Snap, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-        let half_w = (area.size.w - 3 * GAP) / 2;
-        let half_h = (area.size.h - 3 * GAP) / 2;
-        let full_h = area.size.h - 2 * GAP;
-        let left = area.loc.x + GAP;
-        let right = area.loc.x + 2 * GAP + half_w;
-        let top = area.loc.y + GAP;
-        let bottom = area.loc.y + 2 * GAP + half_h;
-        let (x, y, w, h) = match snap {
-            Snap::Left => (left, top, half_w, full_h),
-            Snap::Right => (right, top, half_w, full_h),
-            Snap::TopLeft => (left, top, half_w, half_h),
-            Snap::TopRight => (right, top, half_w, half_h),
-            Snap::BottomLeft => (left, bottom, half_w, half_h),
-            Snap::BottomRight => (right, bottom, half_w, half_h),
+        // Reduce padding on tiny outputs so each half still contains a pixel.
+        // With one pixel available both halves share it.
+        fn halves(length: i32) -> (std::ops::Range<i32>, std::ops::Range<i32>) {
+            let length = length.max(1);
+            let gap = GAP.min((length - 2).max(0) / 3);
+            let left_end = gap + ((length - 3 * gap) / 2).max(1);
+            let end = length - gap;
+            (gap..left_end, (left_end + gap).min(end - 1)..end)
+        }
+
+        let (left, right) = halves(area.size.w);
+        let (top, bottom) = halves(area.size.h);
+        let full = top.start..bottom.end;
+        let (x, y) = match snap {
+            Snap::Left => (left, full),
+            Snap::Right => (right, full),
+            Snap::TopLeft => (left, top),
+            Snap::TopRight => (right, top),
+            Snap::BottomLeft => (left, bottom),
+            Snap::BottomRight => (right, bottom),
         };
-        Rectangle::new((x, y).into(), (w, h).into())
+        Rectangle::new(
+            (area.loc.x + x.start, area.loc.y + y.start).into(),
+            (x.end - x.start, y.end - y.start).into(),
+        )
     }
 
     /// Where a window goes in its current state.
