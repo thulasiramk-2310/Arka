@@ -42,6 +42,7 @@ impl SessionLockHandler for ArkaWm {
         pointer.frame(self);
 
         self.locked = true;
+        crate::screencopy::stop_sessions(self, None);
         self.lock_surfaces.clear();
         self.awaiting_lock_frame.clear();
         self.redraw_wanted = true;

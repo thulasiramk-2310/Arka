@@ -2016,6 +2016,23 @@ fn build(app: &gtk::Application) {
     }
 
     let right = gtk::Box::new(Orientation::Horizontal, ctx.px(18.0));
+    let sharing = gtk::Button::with_label("Stop sharing");
+    sharing.add_css_class("statuspill");
+    sharing.set_tooltip_text(Some("Stop all ArkaWM screen shares"));
+    sharing.set_visible(false);
+    right.append(&sharing);
+    sharing.connect_clicked(|button| {
+        let button = button.clone();
+        glib::spawn_future_local(async move {
+            let result = gtk::gio::spawn_blocking(|| Command::new("systemctl")
+                .args(["--user", "stop", "xdg-desktop-portal-wlr.service"]).status()).await;
+            if !matches!(result, Ok(Ok(status)) if status.success()) {
+                button.set_tooltip_text(Some("Could not stop sharing here. Stop it in the app that is sharing."));
+            }
+        });
+    });
+    let sharing_marker = std::env::var("WAYLAND_DISPLAY").ok().filter(|name| !name.contains('/'))
+        .map(|name| glib::user_runtime_dir().join(format!("arkawm-sharing-{name}")));
     let round = |icon: &str, tip: &str| {
         let button = gtk::Button::new();
         let image = ctx.icon(icon, 18.0);
@@ -2272,6 +2289,7 @@ fn build(app: &gtk::Application) {
     let mut latest: Option<privacy::Snapshot> = None;
     let mut was_fresh = false;
     let tick = move || {
+        sharing.set_visible(sharing_marker.as_ref().is_some_and(|path| path.exists()));
         let mut changed = false;
         while let Ok((sample, updates)) = receive.try_recv() {
             changed = true;

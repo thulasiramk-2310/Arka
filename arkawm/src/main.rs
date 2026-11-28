@@ -10,6 +10,7 @@ mod layout;
 mod capture;
 mod ipc;
 mod render;
+mod screencopy;
 mod switcher;
 mod state;
 mod titlebar;

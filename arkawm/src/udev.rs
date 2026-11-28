@@ -138,6 +138,7 @@ impl Udev {
             }
             changed = true;
             let out = &screen.output;
+            crate::screencopy::stop_sessions(state, Some(out));
             let mut layers = smithay::desktop::layer_map_for_output(out);
             let detached: Vec<_> = layers.layers().cloned().collect();
             for layer in detached {
@@ -428,6 +429,7 @@ fn draw_output(state: &mut ArkaWm, renderer: &mut GlesRenderer, screen: &mut Scr
             }
         }
     }
+    crate::screencopy::draw(state, renderer, output, false);
     let mut target = renderer.bind(&mut dmabuf)?;
     // Even a solid black frame must reach the CRTC before acknowledging a new lock.
     let age = if state.awaiting_lock_frame.contains(output) { 0 } else { age as usize };

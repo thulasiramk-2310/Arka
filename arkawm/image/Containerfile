@@ -17,7 +17,7 @@ RUN cd lock && cargo build --locked --release
 FROM ${BASE}
 # What ArkaWM and its shell start: the locker, idle timer, clipboard tools, X11 apps, the font.
 RUN dnf install -y -q gtk4-layer-shell libseat swaylock swayidle wl-clipboard \
-      xwayland-satellite rsms-inter-fonts && dnf clean all
+      xdg-desktop-portal-wlr slurp xwayland-satellite rsms-inter-fonts && dnf clean all
 COPY --from=build /src/target/release/arkawm /usr/bin/arkawm
 COPY --from=build /src/shell-dawn/target/release/arka-desk /usr/bin/arka-desk
 COPY --from=build /src/lock/target/release/arka-lock /usr/bin/arka-lock
@@ -27,6 +27,10 @@ COPY image/shortcuts.example /usr/share/doc/arkawm/shortcuts.example
 COPY shell-dawn/assets /usr/share/arka-desk
 COPY session/arkawm-session session/arkawm-startup session/arka-classic-dock /usr/libexec/arkawm/
 COPY image/arkawm.desktop /usr/share/wayland-sessions/arkawm.desktop
+COPY session/arkawm-sharing-state /usr/libexec/arkawm/arkawm-sharing-state
+COPY session/arkawm-sharing-cleanup.conf /usr/lib/systemd/user/xdg-desktop-portal-wlr.service.d/arkawm-sharing.conf
+RUN test -x /usr/libexec/xdg-desktop-portal-wlr && test -f /usr/lib/systemd/user/xdg-desktop-portal-wlr.service
+COPY session/arkawm-screencast.conf /etc/xdg/xdg-desktop-portal-wlr/ArkaWM
 COPY session/arkawm-portals.conf /usr/share/xdg-desktop-portal/arkawm-portals.conf
 COPY session/arkawm-session.target /usr/lib/systemd/user/arkawm-session.target
 # The session target starts Plasma's password prompt service; fail the build if it is gone.

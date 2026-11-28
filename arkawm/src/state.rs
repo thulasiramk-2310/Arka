@@ -60,6 +60,8 @@ pub struct ArkaWm {
     pub ipc: crate::ipc::Ipc,
     /// Docks told about the open windows (Crystal Dock in the Classic theme).
     pub toplevels: crate::toplevels::Toplevels,
+    pub capture_sessions: Vec<crate::screencopy::Session>,
+    pub screencopies: Vec<crate::screencopy::Pending>,
     /// A screenshot to take with the next frame.
     pub capture: Option<crate::capture::Capture>,
     /// Night light: the screen's colours made warmer (asked for by the shell's quick settings).
@@ -167,6 +169,7 @@ impl ArkaWm {
         let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&dh);
         let fractional_scale_state = FractionalScaleManagerState::new::<Self>(&dh);
         crate::toplevels::create_global(&dh);
+        crate::screencopy::create_global(&dh);
         // Typing in other scripts (Tamil, Hindi ...): the input-method program composes the text,
         // text-input hands it to the app, virtual-keyboard lets it send plain keys.
         smithay::wayland::text_input::TextInputManagerState::new::<Self>(&dh);
@@ -214,6 +217,8 @@ impl ArkaWm {
             view_x: 0,
             ipc: Default::default(),
             toplevels: Default::default(),
+            capture_sessions: Vec::new(),
+            screencopies: Vec::new(),
             capture: None,
             night: false,
             clip_owner: None,

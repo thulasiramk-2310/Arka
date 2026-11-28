@@ -1,0 +1,10 @@
+#!/bin/sh
+# xdpw calls these hooks on the first active stream and after the last stream ends.
+set -eu
+case ${WAYLAND_DISPLAY:-} in ""|*/*) exit 1 ;; esac
+marker=${XDG_RUNTIME_DIR:?}/arkawm-sharing-$WAYLAND_DISPLAY
+case ${1:-} in
+    started) umask 077; : > "$marker" ;;
+    stopped) rm -f -- "$marker" ;;
+    *) exit 1 ;;
+esac

@@ -123,6 +123,7 @@ pub fn init_winit(
                         if let Some(path) = shot {
                             crate::render::save_shot(renderer, &output, size, &frame, &path, true);
                         }
+                        crate::screencopy::draw(state, renderer, &output, true);
                         // A screenshot for the user never has the pointer in it.
                         if let Some(capture) = capture {
                             tracing::debug!("taking a screenshot");

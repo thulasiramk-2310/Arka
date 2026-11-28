@@ -22,6 +22,8 @@ pub enum Role {
     Clipboard,
     /// Sees every open window's title and app, and can bring one forward or close it (a dock).
     Windows,
+    /// The ScreenCast portal, which requests user consent before handing a stream to an app.
+    ScreenCast,
 }
 
 const TYPING: &[&str] = &["/usr/bin/fcitx5", "/usr/bin/ibus-daemon", "/usr/libexec/ibus-ui-gtk3"];
@@ -39,6 +41,8 @@ fn extra(role: Role) -> Vec<PathBuf> {
         Role::Locker => "ARKAWM_TRUST_LOCKER",
         Role::Clipboard => "ARKAWM_TRUST_CLIPBOARD",
         Role::Windows => "ARKAWM_TRUST_WINDOWS",
+        Role::ScreenCast if cfg!(debug_assertions) => "ARKAWM_TEST_SCREENCAST_CLIENT",
+        Role::ScreenCast => return Vec::new(),
     };
     std::env::var(name)
         .map(|v| v.split(':').filter(|p| p.starts_with('/')).map(PathBuf::from).collect())
@@ -52,6 +56,7 @@ pub fn allowed(role: Role, exe: &Path, extra: &[PathBuf]) -> bool {
         Role::Locker => LOCKERS,
         Role::Clipboard => CLIPBOARD,
         Role::Windows => WINDOWS,
+        Role::ScreenCast => &["/usr/libexec/xdg-desktop-portal-wlr"],
     };
     builtin.iter().any(|p| Path::new(p) == exe) || extra.iter().any(|p| p == exe)
 }
@@ -82,6 +87,9 @@ mod tests {
         assert!(allowed(Role::Locker, Path::new("/usr/bin/swaylock"), &[]));
         assert!(allowed(Role::Clipboard, Path::new("/usr/bin/wl-paste"), &[]));
         assert!(!allowed(Role::Clipboard, Path::new("/usr/bin/kitty"), &[]));
+        assert!(allowed(Role::ScreenCast, Path::new("/usr/libexec/xdg-desktop-portal-wlr"), &[]));
+        assert!(!allowed(Role::ScreenCast, Path::new("/tmp/xdg-desktop-portal-wlr"), &[]));
+        assert!(!allowed(Role::ScreenCast, Path::new("/usr/bin/firefox"), &[]));
         // a role does not carry over
         assert!(!allowed(Role::Locker, Path::new("/usr/bin/fcitx5"), &[]));
         assert!(!allowed(Role::Typing, Path::new("/usr/bin/swaylock"), &[]));
