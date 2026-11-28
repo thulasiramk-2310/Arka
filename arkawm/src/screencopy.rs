@@ -295,6 +295,12 @@ impl Dispatch<Frame, FrameData> for ArkaWm {
         }
     }
 }
+/// Whether a screen share is running now: a session that is alive and not stopped.
+pub fn sharing_active(state: &ArkaWm) -> bool {
+    state.capture_sessions.iter().any(|s| {
+        s.is_alive() && s.data::<SessionData>().is_some_and(|d| !d.stopped.load(Ordering::Relaxed))
+    })
+}
 pub fn stop_sessions(state: &mut ArkaWm, output: Option<&Output>) {
     state.capture_sessions.retain(|s| {
         if !s.is_alive() {

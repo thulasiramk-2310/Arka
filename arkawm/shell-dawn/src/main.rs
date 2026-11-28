@@ -2031,6 +2031,13 @@ fn build(app: &gtk::Application) {
         let shell = shell.clone();
         move |_| shell.stop_sharing()
     });
+    // The pill follows what ArkaWM reports over its socket (the real count of running shares).
+    // Only if ArkaWM has never said anything (no socket) does it fall back to the marker file the
+    // portal's hooks write, which can be stale after a portal crash.
+    shell.watch_sharing({
+        let sharing_window = sharing_window.clone();
+        move |on| sharing_window.set_visible(on)
+    });
     let sharing_marker = std::env::var("WAYLAND_DISPLAY").ok().filter(|name| !name.contains('/'))
         .map(|name| glib::user_runtime_dir().join(format!("arkawm-sharing-{name}")));
     let round = |icon: &str, tip: &str| {
@@ -2291,11 +2298,14 @@ fn build(app: &gtk::Application) {
     let mut latest: Option<privacy::Snapshot> = None;
     let mut was_fresh = false;
     let tick = move || {
-        sharing_window.set_visible(sharing_marker.as_ref().is_some_and(|path| path.exists()));
+        if shell.sharing().is_none() {
+            sharing_window.set_visible(sharing_marker.as_ref().is_some_and(|path| path.exists()));
+        }
         let mut changed = false;
-        while let Ok((sample, updates)) = receive.try_recv() {
+        while let Ok((sample, updates, service)) = receive.try_recv() {
             changed = true;
             latest = sample;
+            live.privacy_note.set_text(service.note());
             live.updates.set_text(match updates {
                 Some(true) => "Automatic updates on",
                 Some(false) => "Automatic updates off",

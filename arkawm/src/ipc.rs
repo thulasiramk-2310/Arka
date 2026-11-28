@@ -21,6 +21,8 @@ pub struct Ipc {
     watchers: Vec<UnixStream>,
     /// The last window list sent, so it is only sent again when it changes.
     last: String,
+    /// The last sharing state sent (`sharing 0|1`), so it is only sent again when it changes.
+    last_sharing: Option<bool>,
 }
 
 /// One window as the shell sees it.
@@ -44,6 +46,11 @@ pub fn encode(entries: &[Entry]) -> String {
         .map(|e| format!("{}\t{}\t{}\t{}\t{}", e.id, e.focused as u8, e.minimized as u8, clean(&e.app_id), clean(&e.title)))
         .collect();
     format!("windows {}\n", records.join("\u{1f}"))
+}
+
+/// The `sharing` line: 1 while at least one screen share is running.
+pub fn encode_sharing(active: bool) -> String {
+    format!("sharing {}\n", active as u8)
 }
 
 /// A command from the shell.
@@ -121,6 +128,7 @@ pub fn start(handle: &LoopHandle<'static, ArkaWm>, display: &std::ffi::OsStr) {
                                 state.ipc.watchers.push(copy);
                                 // send the list to the newcomer on the next round
                                 state.ipc.last.clear();
+                                state.ipc.last_sharing = None;
                             }
                         }
                         Some(command) => state.shell_command(command),
@@ -229,6 +237,11 @@ impl ArkaWm {
             self.tell_shell(&line);
             self.ipc.last = line;
         }
+        let sharing = crate::screencopy::sharing_active(self);
+        if self.ipc.last_sharing != Some(sharing) {
+            self.ipc.last_sharing = Some(sharing);
+            self.tell_shell(&encode_sharing(sharing));
+        }
     }
 }
 
@@ -247,6 +260,12 @@ mod tests {
         assert_eq!(parse("focus x"), None);
         assert_eq!(parse("rm -rf"), None);
         assert_eq!(parse(""), None);
+    }
+
+    #[test]
+    fn sharing_line() {
+        assert_eq!(encode_sharing(true), "sharing 1\n");
+        assert_eq!(encode_sharing(false), "sharing 0\n");
     }
 
     #[test]

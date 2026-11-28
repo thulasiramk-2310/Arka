@@ -106,6 +106,8 @@ enum Event {
     Show(String),
     Shot,
     ShotFailed,
+    /// Whether any screen share is running, as ArkaWM itself counts them.
+    Sharing(bool),
     Clip(String),
     /// The clipboard went empty: the program that copied closed (or cleared it).
     ClipGone,
@@ -159,6 +161,8 @@ fn wake() {
     glib::idle_add_once(|| DRAIN.with(|drain| drain.borrow().as_ref().map(|handle| handle())).unwrap_or(()));
 }
 
+type SharingWatcher = Box<dyn Fn(bool)>;
+
 pub struct Shell {
     _access: Rc<crate::accessibility::Controls>,
     ctx: Rc<Ctx>,
@@ -187,6 +191,9 @@ pub struct Shell {
     windows_up: Cell<bool>,
     /// Told each time the list of windows changes: how many there are, and whether any is up.
     window_watchers: RefCell<Vec<Box<dyn Fn(usize, bool)>>>,
+    /// What ArkaWM last said about screen sharing; None until it has said anything.
+    sharing: Cell<Option<bool>>,
+    sharing_watchers: RefCell<Vec<SharingWatcher>>,
     /// Set while a control is being moved to a value just read, so that does not count as the
     /// user changing it.
     applying: Cell<bool>,
@@ -799,6 +806,8 @@ impl Shell {
             dnd: Cell::new(false),
             windows_up: Cell::new(false),
             window_watchers: RefCell::new(Vec::new()),
+            sharing: Cell::new(None),
+            sharing_watchers: RefCell::new(Vec::new()),
             applying: Cell::new(false),
             volume,
             brightness,
@@ -977,6 +986,7 @@ impl Shell {
                                 "windows" => Event::Windows(parse_windows(rest)),
                                 "show" => Event::Show(rest.to_string()),
                                 "shot" => Event::Shot,
+                                "sharing" => Event::Sharing(rest.trim() == "1"),
                                 "shot-failed" => Event::ShotFailed,
                                 "media" => {
                                     let (sender, what) = (sender.clone(), rest.to_string());
@@ -1043,6 +1053,16 @@ impl Shell {
         self.window_watchers.borrow_mut().push(Box::new(watcher));
     }
 
+    /// Call `watcher` whenever ArkaWM reports that screen sharing started or stopped.
+    pub fn watch_sharing(&self, watcher: impl Fn(bool) + 'static) {
+        self.sharing_watchers.borrow_mut().push(Box::new(watcher));
+    }
+
+    /// Whether ArkaWM reports a running screen share; None if it has not said (no socket).
+    pub fn sharing(&self) -> Option<bool> {
+        self.sharing.get()
+    }
+
     /// Whether notifications, quick settings or the clipboard are open.
     pub fn sheet_open(&self) -> bool {
         self.panel.is_visible()
@@ -1072,6 +1092,12 @@ impl Shell {
         match event {
             Event::Windows(tasks) => self.show_tasks(&tasks),
             Event::Show(name) => self.toggle(&name),
+            Event::Sharing(on) => {
+                self.sharing.set(Some(on));
+                for watcher in self.sharing_watchers.borrow().iter() {
+                    watcher(on);
+                }
+            }
             Event::Shot => self.toast("Screenshot saved", "It is in Pictures, in the Screenshots folder."),
             Event::ShotFailed => self.toast("Screenshot not saved", "The Pictures folder could not be written to."),
             Event::Level(text) => self.toast_for(&text, "", 1500),
