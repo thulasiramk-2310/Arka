@@ -140,6 +140,29 @@ impl ArkaWm {
             return;
         }
 
+        // Layer surfaces above app windows own the click, including when they cover a title bar.
+        if button_state == ButtonState::Pressed && !pointer.is_grabbed() && !self.locked {
+            use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer, LayerSurfaceCachedState};
+            if let Some((mut root, _)) = self.surface_under(pointer.current_location()) {
+                while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+                    root = parent;
+                }
+                if self.layer_shell_state.layer_surfaces().any(|layer| layer.wl_surface() == &root) {
+                    let (level, keys) = smithay::wayland::compositor::with_states(&root, |states| {
+                        let mut cached = states.cached_state.get::<LayerSurfaceCachedState>();
+                        let current = cached.current();
+                        (current.layer, current.keyboard_interactivity)
+                    });
+                    if matches!(level, Layer::Overlay | Layer::Top) || self.bar_at(pointer.current_location()).is_none() {
+                        if keys != KeyboardInteractivity::None { self.focus_surface(Some(root), serial); }
+                        pointer.button(self, &ButtonEvent { button, state: button_state, serial, time });
+                        pointer.frame(self);
+                        return;
+                    }
+                }
+            }
+        }
+
         // A click on a title bar ArkaWM drew: a button, maximise on a double click, or start moving.
         if ButtonState::Pressed == button_state && !pointer.is_grabbed() && !self.locked {
             if let Some((index, on_button)) = self.bar_at(pointer.current_location()) {
@@ -191,26 +214,6 @@ impl ArkaWm {
                 .element_under(pointer.current_location())
                 .and_then(|(w, _)| w.toplevel().map(|t| t.wl_surface().clone()))
                 .and_then(|surface| self.index_of(&surface));
-            // A click on a panel or the desktop that takes the keyboard (a menu, a sheet) gives
-            // it the keyboard, so Tab, Enter and Escape work there.
-            if clicked.is_none() {
-                use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, LayerSurfaceCachedState};
-                let wants_keys = self.surface_under(pointer.current_location()).map(|(surface, _)| {
-                    let mut root = surface;
-                    while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
-                        root = parent;
-                    }
-                    root
-                }).filter(|root| {
-                    self.layer_shell_state.layer_surfaces().any(|layer| layer.wl_surface() == root)
-                        && smithay::wayland::compositor::with_states(root, |states| {
-                            states.cached_state.get::<LayerSurfaceCachedState>().current().keyboard_interactivity != KeyboardInteractivity::None
-                        })
-                });
-                if let Some(root) = wants_keys {
-                    self.focus_surface(Some(root), serial);
-                }
-            }
             if let Some(index) = clicked {
                 if index != self.focused {
                     self.focus_index(index);

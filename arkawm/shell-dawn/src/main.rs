@@ -2019,17 +2019,17 @@ fn build(app: &gtk::Application) {
     let sharing = gtk::Button::with_label("Stop sharing");
     sharing.add_css_class("statuspill");
     sharing.set_tooltip_text(Some("Stop all ArkaWM screen shares"));
-    sharing.set_visible(false);
-    right.append(&sharing);
-    sharing.connect_clicked(|button| {
-        let button = button.clone();
-        glib::spawn_future_local(async move {
-            let result = gtk::gio::spawn_blocking(|| Command::new("systemctl")
-                .args(["--user", "stop", "xdg-desktop-portal-wlr.service"]).status()).await;
-            if !matches!(result, Ok(Ok(status)) if status.success()) {
-                button.set_tooltip_text(Some("Could not stop sharing here. Stop it in the app that is sharing."));
-            }
-        });
+    // Keep the stop control reachable while the strip is tucked or a client is full-screen.
+    let sharing_window = layer_window(app, "sharing", Layer::Overlay);
+    sharing_window.set_anchor(Edge::Top, false);
+    sharing_window.set_anchor(Edge::Left, false);
+    sharing_window.set_anchor(Edge::Bottom, true);
+    sharing_window.set_exclusive_zone(-1);
+    sharing_window.set_default_size(1, 1);
+    sharing_window.set_child(Some(&sharing));
+    sharing.connect_clicked({
+        let shell = shell.clone();
+        move |_| shell.stop_sharing()
     });
     let sharing_marker = std::env::var("WAYLAND_DISPLAY").ok().filter(|name| !name.contains('/'))
         .map(|name| glib::user_runtime_dir().join(format!("arkawm-sharing-{name}")));
@@ -2289,7 +2289,7 @@ fn build(app: &gtk::Application) {
     let mut latest: Option<privacy::Snapshot> = None;
     let mut was_fresh = false;
     let tick = move || {
-        sharing.set_visible(sharing_marker.as_ref().is_some_and(|path| path.exists()));
+        sharing_window.set_visible(sharing_marker.as_ref().is_some_and(|path| path.exists()));
         let mut changed = false;
         while let Ok((sample, updates)) = receive.try_recv() {
             changed = true;

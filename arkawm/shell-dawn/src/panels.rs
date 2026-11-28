@@ -1062,6 +1062,13 @@ impl Shell {
         }
     }
 
+    pub fn stop_sharing(self: &Rc<Self>) {
+        let sent = self.socket.borrow_mut().as_mut().is_some_and(|s| s.write_all(b"stop-sharing\n").is_ok());
+        if !sent {
+            self.toast("Could not reach ArkaWM", "Use the sharing app to stop the stream.");
+        }
+    }
+
     fn send(&self, line: &str) {
         if let Some(socket) = self.socket.borrow_mut().as_mut() {
             let _ = socket.write_all(line.as_bytes());

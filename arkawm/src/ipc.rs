@@ -56,6 +56,7 @@ pub enum Command {
     Minimize(u32),
     Close(u32),
     ShowDesktop,
+    StopSharing,
     Screenshot,
     Region,
     /// Night light on or off.
@@ -71,6 +72,7 @@ pub fn parse(line: &str) -> Option<Command> {
         "focus" => Command::Focus(id(&mut words)?),
         "minimize" => Command::Minimize(id(&mut words)?),
         "close" => Command::Close(id(&mut words)?),
+        "stop-sharing" => Command::StopSharing,
         "show-desktop" => Command::ShowDesktop,
         "screenshot" => Command::Screenshot,
         "region" => Command::Region,
@@ -169,6 +171,7 @@ impl ArkaWm {
                     toplevel.send_close();
                 }
             }
+            Command::StopSharing => crate::screencopy::stop_sessions(self, None),
             Command::ShowDesktop => self.toggle_show_desktop(),
             Command::Screenshot => self.capture = Some(crate::capture::Capture { crop: None }),
             Command::Region => self.region = Some(crate::capture::Region::default()),
@@ -239,6 +242,7 @@ mod tests {
         assert_eq!(parse("toggle 7"), Some(Command::Toggle(7)));
         assert_eq!(parse("close 12\n"), Some(Command::Close(12)));
         assert_eq!(parse("show-desktop"), Some(Command::ShowDesktop));
+        assert_eq!(parse("stop-sharing"), Some(Command::StopSharing));
         assert_eq!(parse("focus"), None);
         assert_eq!(parse("focus x"), None);
         assert_eq!(parse("rm -rf"), None);
