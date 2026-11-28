@@ -1,7 +1,8 @@
 #!/bin/sh
 # ArkaWM as a login session: chosen on the login screen, it takes the screen itself.
 # Prototype. Alt+Shift+E ends the session and returns to the login screen.
-here=$(dirname "$(readlink -f "$0")")/..
+session_dir=$(dirname "$(readlink -f "$0")")
+here=$session_dir/..
 state=${XDG_STATE_HOME:-$HOME/.local/state}/arkawm
 mkdir -p "$state"
 # keep the previous session's log for one more login
@@ -9,8 +10,8 @@ mkdir -p "$state"
 
 # From the login screen there is no desktop underneath. (Set ARKAWM_BACKEND=winit to try this
 # script inside another desktop.)
-if [ -z "$ARKAWM_BACKEND" ]; then
-    export ARKAWM_BACKEND=udev
+export ARKAWM_BACKEND=${ARKAWM_BACKEND:-udev}
+if [ "$ARKAWM_BACKEND" = udev ]; then
     unset WAYLAND_DISPLAY DISPLAY
 fi
 # programs installed for this user only (arka-wheel, arka-convert) live here
@@ -31,4 +32,5 @@ if [ ! -x "$bin" ]; then
     echo "arkawm is not built: run 'cargo build' in $here" > "$state/session.log"
     exit 1
 fi
-exec "$bin" -c "exec $(dirname "$(readlink -f "$0")")/arkawm-startup" > "$state/session.log" 2>&1
+export ARKAWM_SESSION_STARTUP="$session_dir/arkawm-startup"
+exec "$bin" -c 'exec "$ARKAWM_SESSION_STARTUP"' > "$state/session.log" 2>&1
