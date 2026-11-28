@@ -40,7 +40,9 @@ impl WlrLayerShellHandler for ArkaWm {
             return;
         };
         let mut map = layer_map_for_output(&output);
-        if let Err(err) = map.map_layer(&LayerSurface::new(surface, namespace)) {
+        let layer = LayerSurface::new(surface, namespace);
+        if wl_output.is_some() { layer.user_data().insert_if_missing(|| super::ExplicitOutput); }
+        if let Err(err) = map.map_layer(&layer) {
             tracing::warn!("could not map layer surface: {err}");
         }
     }

@@ -139,6 +139,7 @@ pub fn init_winit(
                     Err(err) => tracing::warn!("could not bind the window: {err:?}"),
                 }
                 if let Err(err) = backend.submit(Some(&[damage])) {
+                    drawn_locked = false;
                     tracing::warn!("frame not shown: {err:?}");
                 }
                 backend.window().request_redraw();

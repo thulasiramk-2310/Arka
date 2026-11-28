@@ -108,6 +108,7 @@ impl ArkaWm {
     pub fn pointer_move(&mut self, pos: smithay::utils::Point<f64, smithay::utils::Logical>, time: u32) {
         let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.seat.get_pointer().unwrap();
+        self.pointer_position = pos;
         // While a part of the screen is being picked, apps do not see the pointer.
         let under = if let Some(region) = self.region.as_mut() {
             region.now = pos;
@@ -239,14 +240,13 @@ impl ArkaWm {
             // A mouse or touchpad: moves the pointer from where it is, kept on the screen.
             InputEvent::PointerMotion { event, .. } => {
                 use smithay::backend::input::PointerMotionEvent;
-                let area = self.output_area();
-                let mut pos = self.seat.get_pointer().unwrap().current_location();
-                pos.x = (pos.x + event.delta_x()).clamp(area.loc.x as f64, (area.loc.x + area.size.w - 1) as f64);
-                pos.y = (pos.y + event.delta_y()).clamp(area.loc.y as f64, (area.loc.y + area.size.h - 1) as f64);
-                self.pointer_move(pos, event.time_msec());
+                let current = self.seat.get_pointer().unwrap().current_location();
+                if let Some(pos) = self.reachable_pointer(current + event.delta()) {
+                    self.pointer_move(pos, event.time_msec());
+                }
             }
             InputEvent::PointerMotionAbsolute { event, .. } => {
-                let output = self.space.outputs().next().unwrap();
+                let Some(output) = self.space.outputs().next() else { return };
                 let output_geo = self.space.output_geometry(output).unwrap();
                 let pos = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
                 self.pointer_move(pos, event.time_msec());

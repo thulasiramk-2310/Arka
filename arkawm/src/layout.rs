@@ -30,23 +30,41 @@ pub fn fullscreen_change(state: WindowState, restore: WindowState, on: bool) -> 
 }
 
 impl ArkaWm {
-    /// The output's full area, in global coordinates.
-    pub fn output_area(&self) -> Rectangle<i32, Logical> {
-        self.space
-            .outputs()
-            .next()
-            .and_then(|o| self.space.output_geometry(o))
-            .unwrap_or_default()
+    pub fn pointer_output(&self) -> Option<&smithay::output::Output> {
+        let pos = self.pointer_position;
+        self.space.output_under(pos).next().or_else(|| self.space.outputs().next())
     }
 
-    /// The part of the screen not reserved by panels and docks.
-    pub fn usable_area(&self) -> Rectangle<i32, Logical> {
-        let Some(output) = self.space.outputs().next() else {
-            return Rectangle::default();
-        };
+    pub fn output_area(&self) -> Rectangle<i32, Logical> {
+        self.pointer_output().and_then(|o| self.space.output_geometry(o)).unwrap_or_default()
+    }
+
+    pub fn usable_on(&self, output: &smithay::output::Output) -> Rectangle<i32, Logical> {
         let mut zone = layer_map_for_output(output).non_exclusive_zone();
-        zone.loc += self.output_area().loc;
+        if let Some(area) = self.space.output_geometry(output) { zone.loc += area.loc; }
         zone
+    }
+
+    pub fn usable_area(&self) -> Rectangle<i32, Logical> {
+        self.pointer_output().map(|o| self.usable_on(o)).unwrap_or_default()
+    }
+
+    /// The output containing the largest part of the window's normal frame.
+    pub fn window_output(&self, rect: Rectangle<i32, Logical>) -> Option<&smithay::output::Output> {
+        self.space.outputs().filter_map(|output| {
+            let shared = self.space.output_geometry(output)?.intersection(rect)?;
+            Some((i64::from(shared.size.w) * i64::from(shared.size.h), output))
+        }).max_by_key(|(area, _)| *area).map(|(_, output)| output).or_else(|| self.pointer_output())
+    }
+
+    /// Project a pointer onto the nearest screen (two monitors may have different heights).
+    pub fn reachable_pointer(&self, pos: Point<f64, Logical>) -> Option<Point<f64, Logical>> {
+        self.space.outputs().filter_map(|output| {
+            let area = self.space.output_geometry(output)?;
+            let x = pos.x.clamp(area.loc.x as f64, (area.loc.x + area.size.w - 1) as f64);
+            let y = pos.y.clamp(area.loc.y as f64, (area.loc.y + area.size.h - 1) as f64);
+            Some(((x - pos.x).hypot(y - pos.y), (x, y).into()))
+        }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, projected)| projected)
     }
 
     pub fn add_window(&mut self, window: Window) {
@@ -373,11 +391,12 @@ impl ArkaWm {
 
     /// Where a window goes in its current state.
     pub fn target_rect(&self, managed: &Managed) -> Rectangle<i32, Logical> {
-        let area = self.usable_area();
+        let output = self.window_output(managed.rect);
+        let area = output.map(|o| self.usable_on(o)).unwrap_or_default();
         match managed.state {
             WindowState::Normal => managed.rect,
             WindowState::Maximized => area,
-            WindowState::Fullscreen => self.output_area(),
+            WindowState::Fullscreen => output.and_then(|o| self.space.output_geometry(o)).unwrap_or_default(),
             WindowState::Snapped(snap) => Self::snap_rect(snap, area),
         }
     }

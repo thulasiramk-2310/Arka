@@ -53,16 +53,17 @@ pub struct Frame {
 /// Build the frame. `pointer` draws ArkaWM's own pointer (on hardware; nested, the outer desktop draws it).
 pub fn frame(state: &mut ArkaWm, renderer: &mut GlesRenderer, output: &Output, pointer: bool) -> Frame {
     let scale = state.scale;
-    let origin = state.output_area().loc;
+    let area = state.space.output_geometry(output).unwrap_or_default();
+    let origin = area.loc;
     let mut elements: Vec<OverlayElement> = Vec::new();
 
-    if pointer {
+    if pointer && !state.locked {
         elements.extend(pointer_elements(state, renderer, origin));
     }
 
     // Locked: the lock screen on a plain background and nothing else.
     if state.locked {
-        if let Some(surface) = state.lock_surface.as_ref().map(|s| s.wl_surface().clone()) {
+        if let Some(surface) = state.lock_surfaces.get(output).map(|s| s.wl_surface().clone()) {
             elements.extend(render_elements_from_surface_tree(renderer, &surface, (0, 0), scale, 1.0, Kind::Unspecified));
         }
         return Frame { elements, clear: LOCK_BACKGROUND, locked: true };
@@ -70,7 +71,6 @@ pub fn frame(state: &mut ArkaWm, renderer: &mut GlesRenderer, output: &Output, p
 
     // Picking a part of the screen: everything outside the picked part is dimmed.
     if let Some(picked) = state.region.as_ref().map(|region| region.rect()) {
-        let area = state.output_area();
         let picked = picked.map(|r| Rectangle::new(r.loc - area.loc, r.size));
         let bands = crate::capture::bands(area.size, picked);
         for (band, buffer) in bands.iter().zip(state.region_buffers.iter_mut()) {
@@ -89,7 +89,7 @@ pub fn frame(state: &mut ArkaWm, renderer: &mut GlesRenderer, output: &Output, p
     state.update_switcher();
     if let Some((_, picture)) = state.switcher.as_ref().and_then(|s| s.picture.as_ref()) {
         let size = crate::switcher::size(state.switcher.as_ref().map(|s| s.order.len()).unwrap_or(0));
-        let area = state.output_area().size;
+        let area = area.size;
         let place: Point<f64, Physical> = Point::<i32, smithay::utils::Logical>::from(((area.w - size.w) / 2, (area.h - size.h) / 2)).to_f64().to_physical(scale);
         match MemoryRenderBufferRenderElement::from_buffer(
             renderer,
@@ -116,7 +116,22 @@ pub fn frame(state: &mut ArkaWm, renderer: &mut GlesRenderer, output: &Output, p
             Kind::Unspecified,
         )));
     }
-    // A full-screen window is drawn again above everything, so it covers panels and the dock.
+    // Then, top to bottom: panels and docks, windows with their title bars, wallpaper layers.
+    let layers = layer_map_for_output(output);
+    let draw_layers = |kinds: &[Layer], renderer: &mut GlesRenderer, elements: &mut Vec<OverlayElement>| {
+        for &kind in kinds {
+            for layer in layers.layers_on(kind).rev() {
+                let Some(geo) = layers.layer_geometry(layer) else { continue };
+                elements.extend(layer.render_elements::<OverlayElement>(
+                    renderer,
+                    geo.loc.to_physical_precise_round(scale),
+                    Scale::from(scale),
+                    1.0,
+                ));
+            }
+        }
+    };
+    draw_layers(&[Layer::Overlay], renderer, &mut elements);
     if let Some(window) = state.fullscreen_window() {
         if let Some(loc) = state.space.element_location(&window) {
             let at = loc - window.geometry().loc - origin;
@@ -129,22 +144,7 @@ pub fn frame(state: &mut ArkaWm, renderer: &mut GlesRenderer, output: &Output, p
         }
     }
 
-    // Then, top to bottom: panels and docks, windows with their title bars, wallpaper layers.
-    let layers = layer_map_for_output(output);
-    let draw_layers = |kinds: [Layer; 2], renderer: &mut GlesRenderer, elements: &mut Vec<OverlayElement>| {
-        for kind in kinds {
-            for layer in layers.layers_on(kind).rev() {
-                let Some(geo) = layers.layer_geometry(layer) else { continue };
-                elements.extend(layer.render_elements::<OverlayElement>(
-                    renderer,
-                    geo.loc.to_physical_precise_round(scale),
-                    Scale::from(scale),
-                    1.0,
-                ));
-            }
-        }
-    };
-    draw_layers([Layer::Overlay, Layer::Top], renderer, &mut elements);
+    draw_layers(&[Layer::Top], renderer, &mut elements);
 
     state.update_bars();
     let windows: Vec<_> = state.space.elements().rev().cloned().collect();
@@ -176,7 +176,7 @@ pub fn frame(state: &mut ArkaWm, renderer: &mut GlesRenderer, output: &Output, p
             }
         }
     }
-    draw_layers([Layer::Bottom, Layer::Background], renderer, &mut elements);
+    draw_layers(&[Layer::Bottom, Layer::Background], renderer, &mut elements);
 
     Frame { elements, clear: BACKGROUND, locked: false }
 }
@@ -236,13 +236,11 @@ fn pointer_elements(state: &mut ArkaWm, renderer: &mut GlesRenderer, origin: Poi
 pub fn after_frame(state: &mut ArkaWm, output: &Output, frame_was_locked: bool) {
     // Only now, with a window-free frame drawn, is the locker told the session is locked.
     if frame_was_locked {
-        if let Some(confirmation) = state.lock_pending.take() {
-            confirmation.lock();
-            tracing::info!("screen locked");
-        }
+        state.awaiting_lock_frame.remove(output);
+        state.confirm_presented_locks();
     }
     let elapsed = state.start_time.elapsed();
-    if let Some(surface) = state.lock_surface.as_ref().map(|s| s.wl_surface().clone()) {
+    if let Some(surface) = state.lock_surfaces.get(output).map(|s| s.wl_surface().clone()) {
         smithay::desktop::utils::send_frames_surface_tree(&surface, output, elapsed, Some(Duration::ZERO), |_, _| {
             Some(output.clone())
         });
@@ -254,7 +252,10 @@ pub fn after_frame(state: &mut ArkaWm, output: &Output, frame_was_locked: bool) 
         state.idle_notifier_state.set_is_inhibited(held);
     }
     state.space.elements().for_each(|window| {
-        window.send_frame(output, elapsed, Some(Duration::ZERO), |_, _| Some(output.clone()))
+        let primary = state.space.element_geometry(window).and_then(|rect| state.window_output(rect));
+        if primary == Some(output) {
+            window.send_frame(output, elapsed, Some(Duration::ZERO), |_, _| Some(output.clone()));
+        }
     });
     for layer in layer_map_for_output(output).layers() {
         layer.send_frame(output, elapsed, Some(Duration::ZERO), |_, _| Some(output.clone()));

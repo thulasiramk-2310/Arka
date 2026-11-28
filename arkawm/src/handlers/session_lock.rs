@@ -42,15 +42,21 @@ impl SessionLockHandler for ArkaWm {
         pointer.frame(self);
 
         self.locked = true;
-        self.lock_surface = None;
+        self.lock_surfaces.clear();
+        self.awaiting_lock_frame.clear();
+        self.redraw_wanted = true;
+        self.awaiting_lock_frame.extend(self.space.outputs().cloned());
         tracing::info!("lock requested");
         // Confirmed from the draw loop, after the first frame without windows.
         self.lock_pending = Some(confirmation);
+        self.confirm_presented_locks();
     }
 
     fn unlock(&mut self) {
         self.locked = false;
-        self.lock_surface = None;
+        self.lock_surfaces.clear();
+        self.awaiting_lock_frame.clear();
+        self.redraw_wanted = true;
         self.lock_pending = None;
         tracing::info!("screen unlocked");
         if !self.windows.is_empty() {
@@ -58,17 +64,22 @@ impl SessionLockHandler for ArkaWm {
         }
     }
 
-    fn new_surface(&mut self, surface: LockSurface, _output: WlOutput) {
-        let size = self.output_area().size;
+    fn new_surface(&mut self, surface: LockSurface, wl_output: WlOutput) {
+        let Some(output) = smithay::output::Output::from_resource(&wl_output) else { return };
+        let Some(area) = self.space.output_geometry(&output) else { return };
+        let size = area.size;
         surface.with_pending_state(|state| {
             state.size = Some((size.w.max(1) as u32, size.h.max(1) as u32).into());
         });
         surface.send_configure();
         let serial = SERIAL_COUNTER.next_serial();
         let keyboard = self.seat.get_keyboard().unwrap();
-        keyboard.set_focus(self, Some(surface.wl_surface().clone()), serial);
+        if self.lock_surfaces.is_empty() || keyboard.current_focus().is_none() {
+            keyboard.set_focus(self, Some(surface.wl_surface().clone()), serial);
+        }
         tracing::info!("lock screen surface created");
-        self.lock_surface = Some(surface);
+        self.lock_surfaces.insert(output, surface);
+        self.redraw_wanted = true;
     }
 }
 smithay::delegate_session_lock!(ArkaWm);
@@ -95,3 +106,14 @@ impl IdleInhibitHandler for ArkaWm {
     }
 }
 smithay::delegate_idle_inhibit!(ArkaWm);
+
+impl ArkaWm {
+    pub fn confirm_presented_locks(&mut self) {
+        if self.locked && self.awaiting_lock_frame.is_empty() {
+            if let Some(confirmation) = self.lock_pending.take() {
+                confirmation.lock();
+                tracing::info!("all screens locked");
+            }
+        }
+    }
+}

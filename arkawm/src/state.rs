@@ -114,7 +114,8 @@ pub struct ArkaWm {
     /// The screen is locked: nothing but the lock screen is drawn or gets input.
     pub locked: bool,
     /// The lock screen's own surface, once the locker has made one.
-    pub lock_surface: Option<LockSurface>,
+    pub lock_surfaces: std::collections::HashMap<smithay::output::Output, LockSurface>,
+    pub awaiting_lock_frame: std::collections::HashSet<smithay::output::Output>,
     /// Panels just opened above the windows that have not drawn yet; one that wants the keyboard
     /// gets it once it is on screen (see `handle_layer_commit`).
     pub fresh_layers: Vec<WlSurface>,
@@ -130,6 +131,8 @@ pub struct ArkaWm {
     /// Developer test hook: save the next frame to this file (PPM).
     pub shot_request: Option<std::path::PathBuf>,
     /// The picture of ArkaWM's own pointer, drawn when running on hardware.
+    /// Last dispatched logical pointer position, also readable inside an active pointer grab.
+    pub pointer_position: smithay::utils::Point<f64, smithay::utils::Logical>,
     pub pointer_buffer: Option<smithay::backend::renderer::element::memory::MemoryRenderBuffer>,
     /// What the app under the pointer wants the pointer to look like.
     pub cursor_status: smithay::input::pointer::CursorImageStatus,
@@ -251,13 +254,15 @@ impl ArkaWm {
             fractional_scale_state,
             locked: false,
             fresh_layers: Vec::new(),
-            lock_surface: None,
+            lock_surfaces: Default::default(),
+            awaiting_lock_frame: Default::default(),
             lock_pending: None,
             idle_inhibitors: Vec::new(),
             decoration_state: smithay::wayland::shell::xdg::decoration::XdgDecorationState::new::<Self>(&dh),
             last_bar_click: None,
             bar_hover: None,
             shot_request: None,
+            pointer_position: (0.0, 0.0).into(),
             pointer_buffer: None,
             cursor_status: smithay::input::pointer::CursorImageStatus::default_named(),
             cursor_cache: Default::default(),
@@ -317,21 +322,21 @@ impl ArkaWm {
     /// The surface under the pointer: panels and docks above windows first,
     /// then windows, then background layers.
     pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
-        let output = self.space.outputs().next()?;
+        let output = self.space.output_under(pos).next()?;
         let output_geo = self.space.output_geometry(output)?;
         let layers = layer_map_for_output(output);
         let local = pos - output_geo.loc.to_f64();
 
         // Locked: the lock screen is the only thing that can be pointed at.
         if self.locked {
-            let surface = self.lock_surface.as_ref()?.wl_surface();
+            let surface = self.lock_surfaces.get(output)?.wl_surface();
             return smithay::desktop::utils::under_from_surface_tree(surface, local, (0, 0), WindowSurfaceType::ALL)
                 .map(|(s, p)| (s, (p + output_geo.loc).to_f64()));
         }
 
         // Every layer surface of a level in turn, top first: one that takes no pointer at this spot
         // (outside its input region, or not drawn yet) lets the ones under it have it.
-        let layer_hit = |kinds: [Layer; 2]| {
+        let layer_hit = |kinds: &[Layer]| {
             kinds.iter().find_map(|&kind| {
                 layers.layers_on(kind).rev().find_map(|layer| {
                     let layer_loc = layers.layer_geometry(layer)?.loc;
@@ -342,7 +347,7 @@ impl ArkaWm {
             })
         };
 
-        // A full-screen window with the focus is above the panels, so it gets the pointer first.
+        if let Some(hit) = layer_hit(&[Layer::Overlay]) { return Some(hit); }
         let fullscreen = self.fullscreen_window().and_then(|window| {
             let location = self.space.element_location(&window)?;
             window
@@ -353,7 +358,7 @@ impl ArkaWm {
             return fullscreen;
         }
 
-        layer_hit([Layer::Overlay, Layer::Top])
+        layer_hit(&[Layer::Top])
             .or_else(|| {
                 // A title bar belongs to ArkaWM, not to the app under it.
                 if self.bar_at(pos).is_some() {
@@ -365,7 +370,7 @@ impl ArkaWm {
                         .map(|(s, p)| (s, (p + location).to_f64()))
                 })
             })
-            .or_else(|| layer_hit([Layer::Bottom, Layer::Background]))
+            .or_else(|| layer_hit(&[Layer::Bottom, Layer::Background]))
     }
 }
 

@@ -251,3 +251,6 @@ impl InputMethodHandler for ArkaWm {
 smithay::delegate_input_method_manager!(ArkaWm);
 smithay::delegate_text_input_manager!(ArkaWm);
 smithay::delegate_virtual_keyboard_manager!(ArkaWm);
+
+/// Marker for a layer that explicitly selected a physical output.
+pub(crate) struct ExplicitOutput;
