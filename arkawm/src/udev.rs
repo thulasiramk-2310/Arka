@@ -123,7 +123,10 @@ impl Udev {
         let resources = fd.resource_handles()?;
         let mut connected = Vec::new();
         for handle in resources.connectors() {
-            let info = fd.get_connector(*handle, true)?;
+            let Ok(info) = fd.get_connector(*handle, true) else {
+                tracing::warn!("could not read connector {handle:?}; skipping it");
+                continue;
+            };
             if info.state() != connector::State::Connected { continue; }
             let Some(mode) = info.modes().iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
                 .or_else(|| info.modes().first()).copied() else { continue };
