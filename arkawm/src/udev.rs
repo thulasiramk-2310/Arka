@@ -369,32 +369,6 @@ pub fn init_udev(event_loop: &mut EventLoop<'static, ArkaWm>, state: &mut ArkaWm
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn dock_move_undock_and_remove_left_display() {
-        let laptop = Rectangle::new((0, 0).into(), (1280, 720).into());
-        let external = Rectangle::new((1280, 0).into(), (1920, 1080).into());
-        let window = Rectangle::new((80, 90).into(), (640, 360).into());
-        let docked = [(0, laptop), (1, external)];
-        assert_eq!(relocate_window(window, &[(0, laptop)], |_| Some(laptop), laptop), window);
-        let moved = Rectangle::new((1360, 90).into(), window.size);
-        assert_eq!(relocate_window(moved, &docked, |k| (*k == 0).then_some(laptop), laptop), window);
-        let remaining = Rectangle::new((0, 0).into(), external.size);
-        assert_eq!(relocate_window(moved, &docked, |k| (*k == 1).then_some(remaining), remaining), window);
-    }
-
-    #[test]
-    fn unplug_moves_window_inside_surviving_usable_area() {
-        let fallback = Rectangle::new((0, 40).into(), (1024, 728).into());
-        let large = Rectangle::new((480, 240).into(), (1400, 900).into());
-        assert_eq!(fit_on_screen(large, fallback), fallback);
-        let partially_visible = Rectangle::new((900, -60).into(), (400, 300).into());
-        assert_eq!(fit_on_screen(partially_visible, fallback).loc, (624, 40).into());
-    }
-}
-
 /// Called after every round of events: draw a frame if one was asked for and the screen is free.
 pub fn draw_if_wanted(state: &mut ArkaWm) {
     let Some(mut backend) = state.udev.take() else { return };
@@ -441,6 +415,19 @@ fn draw_output(state: &mut ArkaWm, renderer: &mut GlesRenderer, screen: &mut Scr
     if changed {
         screen.surface.queue_buffer(None, None, frame.locked)?;
         screen.waiting = true;
+    } else {
+        // Nothing went to the screen, so no refresh signal will come back. Wait one refresh by
+        // the clock instead, so apps asking for frames are paced and the loop does not spin.
+        screen.waiting = true;
+        let crtc = screen.crtc;
+        let refresh = refresh_interval(screen.mode.vrefresh());
+        let armed = state.loop_handle.insert_source(Timer::from_duration(refresh), move |_, _, state| {
+            if let Some(screen) = state.udev.as_mut().and_then(|u| u.screens.iter_mut().find(|s| s.crtc == crtc)) {
+                screen.waiting = false;
+            }
+            TimeoutAction::Drop
+        });
+        if armed.is_err() { screen.waiting = false; }
     }
     Ok(())
 }
@@ -453,5 +440,44 @@ impl ArkaWm {
                 tracing::warn!("could not switch console: {err}");
             }
         }
+    }
+}
+
+/// How long to wait for a screen that took no new frame: one refresh, at least 30 Hz worth.
+fn refresh_interval(vrefresh: u32) -> Duration {
+    Duration::from_secs_f64(1.0 / vrefresh.max(30) as f64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dock_move_undock_and_remove_left_display() {
+        let laptop = Rectangle::new((0, 0).into(), (1280, 720).into());
+        let external = Rectangle::new((1280, 0).into(), (1920, 1080).into());
+        let window = Rectangle::new((80, 90).into(), (640, 360).into());
+        let docked = [(0, laptop), (1, external)];
+        assert_eq!(relocate_window(window, &[(0, laptop)], |_| Some(laptop), laptop), window);
+        let moved = Rectangle::new((1360, 90).into(), window.size);
+        assert_eq!(relocate_window(moved, &docked, |k| (*k == 0).then_some(laptop), laptop), window);
+        let remaining = Rectangle::new((0, 0).into(), external.size);
+        assert_eq!(relocate_window(moved, &docked, |k| (*k == 1).then_some(remaining), remaining), window);
+    }
+
+    #[test]
+    fn refresh_interval_follows_the_mode_and_never_spins() {
+        assert_eq!(refresh_interval(60), Duration::from_secs_f64(1.0 / 60.0));
+        assert_eq!(refresh_interval(144), Duration::from_secs_f64(1.0 / 144.0));
+        // a mode that reports no rate must not give a zero-length timer
+        assert_eq!(refresh_interval(0), Duration::from_secs_f64(1.0 / 30.0));
+    }
+
+    #[test]
+    fn unplug_moves_window_inside_surviving_usable_area() {
+        let fallback = Rectangle::new((0, 40).into(), (1024, 728).into());
+        let large = Rectangle::new((480, 240).into(), (1400, 900).into());
+        assert_eq!(fit_on_screen(large, fallback), fallback);
+        let partially_visible = Rectangle::new((900, -60).into(), (400, 300).into());
+        assert_eq!(fit_on_screen(partially_visible, fallback).loc, (624, 40).into());
     }
 }
