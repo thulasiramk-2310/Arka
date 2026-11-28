@@ -67,7 +67,11 @@ fn scale_css(css: &str, k: f64) -> String {
             }
             if css[j..].starts_with("px") {
                 let value: f64 = css[i..j].parse().unwrap_or(0.0);
-                out.push_str(&format!("{:.2}px", value * k));
+                let scaled = value * k;
+                let font_size = css[..i].trim_end().strip_suffix(':')
+                    .is_some_and(|property| property.trim_end().ends_with("font-size"));
+                let length = if font_size { scaled.max(value.min(11.0)) } else { scaled };
+                out.push_str(&format!("{length:.2}px"));
                 i = j + 2;
             } else {
                 out.push_str(&css[i..j]);
@@ -75,8 +79,9 @@ fn scale_css(css: &str, k: f64) -> String {
             }
             continue;
         }
-        out.push(c as char);
-        i += 1;
+        let ch = css[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
 }
@@ -1278,9 +1283,8 @@ fn build(app: &gtk::Application) {
             tip.add_css_class("chooser");
             tip.add_css_class("tip");
             let words = gtk::Label::new(Some(
-                "Click a circle to open its app, or right-click it to put another app there.\n\
-                 Click the logo in the middle to fold the ring away. The round button on the left opens the menu.\n\
-                 Double-click the wallpaper to put the apps and cards away, and again to bring them back.",
+                "Choose an app to open it. Right-click or press Shift+F10 on an app to replace it.\n\
+                 Double-click the wallpaper to hide or show the desktop controls.",
             ));
             words.set_xalign(0.0);
             tip.append(&words);
@@ -1433,22 +1437,21 @@ fn build(app: &gtk::Application) {
     let orb = gtk::Button::new();
     orb.add_css_class("orb");
     ctx.frosted(&orb, -1.0, ROUND);
-    orb.set_child(Some(&ctx.logo(44.0)));
-    orb.set_tooltip_text(Some("Menu"));
-    orb.update_property(&[gtk::accessible::Property::Label("Menu")]);
-    ctx.put(&overlay, &orb, 74.0, 509.0);
-    let stem = gtk::Box::new(Orientation::Vertical, 0);
-    stem.add_css_class("rule");
-    stem.set_size_request(1, ctx.px(28.0));
-    ctx.put(&overlay, &stem, 116.0, 598.0);
-    if let Some(text) = text("menu_hint") {
-        let open = gtk::Box::new(Orientation::Horizontal, ctx.px(8.0));
-        let open_label = gtk::Label::new(Some(text));
-        open_label.add_css_class("open");
-        open.append(&open_label);
-        open.append(&ctx.icon("arrow-right-bold", 14.0));
-        ctx.put(&overlay, &open, 58.0, 633.0);
+    let menu_face = gtk::Box::new(Orientation::Vertical, ctx.px(4.0));
+    menu_face.set_halign(Align::Center);
+    menu_face.set_valign(Align::Center);
+    menu_face.append(&ctx.icon("squares-four-fill", 25.0));
+    if let Some(hint) = text("menu_hint") {
+        let label = gtk::Label::new(Some(hint));
+        label.add_css_class("open");
+        label.set_max_width_chars(10);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        menu_face.append(&label);
     }
+    orb.set_child(Some(&menu_face));
+    orb.set_tooltip_text(Some("Desktop menu"));
+    orb.update_property(&[gtk::accessible::Property::Label("Desktop menu")]);
+    ctx.put(&overlay, &orb, 74.0, 509.0);
 
     let slots = [(190.0, 442.0, 196.0), (180.0, 490.0, 196.0), (184.0, 539.0, 196.0), (198.0, 588.0, 196.0), (216.0, 637.0, 196.0)];
     let main_pills: Vec<gtk::Button> = [
@@ -2433,6 +2436,8 @@ mod tests {
     fn only_px_lengths_are_scaled() {
         assert_eq!(scale_css("a{min-width:84px;opacity:0.5}", 0.5), "a{min-width:42.00px;opacity:0.5}");
         assert_eq!(scale_css("b{color:#4FE08F;box-shadow:0 0 8px rgba(79,224,143,0.9)}", 2.0), "b{color:#4FE08F;box-shadow:0 0 16.00px rgba(79,224,143,0.9)}");
+        assert_eq!(scale_css("label{font-family:源; font-size: 13px; padding: 12px}", 0.5),
+            "label{font-family:源; font-size: 11.00px; padding: 6.00px}");
         assert_eq!(scale_css("c{border:1.5px solid}", 2.0), "c{border:3.00px solid}");
     }
 }
