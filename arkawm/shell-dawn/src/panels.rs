@@ -291,6 +291,31 @@ fn clear(list: &gtk::Box) {
     }
 }
 
+/// Both app pickers submit the first result matching the text currently in the entry.
+pub fn bind_app_search(entry: &gtk::SearchEntry, list: &gtk::ListBox) {
+    list.set_placeholder(Some(&empty_note("No matching apps.")));
+    let results = list.downgrade();
+    entry.connect_changed(move |_| {
+        if let Some(list) = results.upgrade() {
+            list.invalidate_filter();
+        }
+    });
+    let results = list.downgrade();
+    entry.connect_activate(move |_| {
+        let Some(list) = results.upgrade() else { return };
+        let mut index = 0;
+        while let Some(row) = list.row_at_index(index) {
+            if row.is_child_visible() {
+                if let Some(button) = row.child().and_downcast::<gtk::Button>() {
+                    button.emit_clicked();
+                }
+                return;
+            }
+            index += 1;
+        }
+    });
+}
+
 fn empty_note(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.add_css_class("dim");
@@ -589,6 +614,14 @@ impl Shell {
             }
         });
         search_page.append(&find);
+        let launch_error = empty_note("");
+        launch_error.set_wrap(true);
+        launch_error.set_visible(false);
+        search_page.append(&launch_error);
+        let error = launch_error.clone();
+        find.connect_changed(move |_| error.set_visible(false));
+        let error = launch_error.clone();
+        search_page.connect_map(move |_| error.set_visible(false));
         let found = gtk::ListBox::new();
         found.set_selection_mode(gtk::SelectionMode::None);
         found.add_css_class("found");
@@ -620,6 +653,7 @@ impl Shell {
             button.set_widget_name(&words);
             let id = app.id().map(|id| id.to_string()).unwrap_or_else(|| app.display_name().to_string());
             let panel = panel.clone();
+            let launch_error = launch_error.clone();
             let (counts, found2, row_id) = (counts.clone(), found.clone(), id.clone());
             button.connect_clicked(move |button| {
                 let context = button.display().app_launch_context();
@@ -629,10 +663,13 @@ impl Shell {
                         *counts.borrow_mut().entry(row_id.clone()).or_insert(0) += 1;
                         save_launch_counts(&counts.borrow());
                         found2.invalidate_sort();
+                        fade_out(&panel);
                     }
-                    Err(err) => eprintln!("arka-desk: {} did not start: {err}", app.display_name()),
+                    Err(err) => {
+                        launch_error.set_text(&format!("Could not open {}: {err}", app.display_name()));
+                        launch_error.set_visible(true);
+                    }
                 }
-                fade_out(&panel);
             });
             found.append(&button);
             // the row carries the app's id, for the order (the button carries the words searched)
@@ -658,25 +695,7 @@ impl Shell {
                 wanted.is_empty() || wanted.split_whitespace().all(|part| words.contains(part))
             }
         });
-        find.connect_search_changed({
-            let found = found.clone();
-            move |_| found.invalidate_filter()
-        });
-        find.connect_activate({
-            let found = found.clone();
-            move |_| {
-                let mut row = found.first_child();
-                while let Some(widget) = row {
-                    if widget.is_child_visible() {
-                        if let Some(button) = widget.downcast_ref::<gtk::ListBoxRow>().and_then(|r| r.child()).and_downcast::<gtk::Button>() {
-                            button.emit_clicked();
-                        }
-                        return;
-                    }
-                    row = widget.next_sibling();
-                }
-            }
-        });
+        bind_app_search(&find, &found);
         let found_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .min_content_height(ctx.px(380.0))
@@ -1719,6 +1738,30 @@ pub fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn enter_uses_the_current_query() {
+        gtk::init().unwrap();
+        let entry = gtk::SearchEntry::new();
+        let list = gtk::ListBox::new();
+        let launches = Rc::new(RefCell::new(Vec::new()));
+        for name in ["Files", "Terminal"] {
+            let button = gtk::Button::with_label(name);
+            button.set_widget_name(name);
+            let launches = launches.clone();
+            button.connect_clicked(move |_| launches.borrow_mut().push(name));
+            list.append(&button);
+        }
+        let query = entry.clone();
+        list.set_filter_func(move |row| row.child().unwrap().widget_name().contains(query.text().as_str()));
+        bind_app_search(&entry, &list);
+        for query in ["Term", "missing", ""] {
+            entry.set_text(query);
+            entry.emit_by_name::<()>("activate", &[]);
+        }
+        assert_eq!(*launches.borrow(), ["Terminal", "Files"]);
+    }
 
     #[test]
     fn the_window_list_is_read() {

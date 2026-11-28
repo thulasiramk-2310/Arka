@@ -229,12 +229,16 @@ fn save_cards(layout: Option<(f64, f64, f64)>) {
     }
 }
 
-/// Save what this place on the ring holds (`None` puts back the original) and start again with it.
-fn save_place(place: usize, line: Option<String>) {
-    let Some(dir) = panels::settings_dir() else { return };
+/// Save what this place on the ring holds (`None` puts back the original).
+fn save_place(place: usize, line: Option<String>) -> std::io::Result<()> {
+    let dir = panels::settings_dir().ok_or_else(|| std::io::Error::other("Home directory unavailable"))?;
     let file = dir.join("ring");
     let mut places = std::collections::HashMap::new();
-    config::parse(&std::fs::read_to_string(&file).unwrap_or_default(), &mut places);
+    match std::fs::read_to_string(&file) {
+        Ok(text) => config::parse(&text, &mut places),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
     let key = format!("apps.{place}");
     match line {
         Some(line) => places.insert(key, line),
@@ -242,15 +246,12 @@ fn save_place(place: usize, line: Option<String>) {
     };
     let changed: Vec<String> =
         (1..=8).filter_map(|n| places.get(&format!("apps.{n}")).map(|line| format!("{n} = {line}\n"))).collect();
-    let saved = if changed.is_empty() {
+    if changed.is_empty() {
         // nothing left changed: the ring is the original again
         std::fs::remove_file(&file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
     } else {
         let text = format!("# The ring's places as changed from the desktop. Delete a line to put the original back.\n[apps]\n{}", changed.concat());
         std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, text))
-    };
-    if saved.is_ok() {
-        panels::start_again();
     }
 }
 
@@ -272,10 +273,11 @@ fn offer_apps(node: &gtk::Widget, overlay: &gtk::Overlay, place: usize, now: &st
     column.set_halign(Align::Start);
     column.set_valign(Align::Start);
     let close: Rc<dyn Fn()> = {
-        let (overlay, column) = (overlay.clone(), column.clone());
+        let (overlay, column, node) = (overlay.downgrade(), column.downgrade(), node.downgrade());
         Rc::new(move || {
-            if column.parent().is_some() {
+            if let (Some(overlay), Some(column)) = (overlay.upgrade(), column.upgrade()) {
                 overlay.remove_overlay(&column);
+                if let Some(node) = node.upgrade() { node.grab_focus(); }
             }
         })
     };
@@ -308,6 +310,18 @@ fn offer_apps(node: &gtk::Widget, overlay: &gtk::Overlay, place: usize, now: &st
     let search = gtk::SearchEntry::new();
     search.set_placeholder_text(Some("Find an app"));
     column.append(&search);
+    let error = gtk::Label::new(None);
+    error.set_wrap(true);
+    error.set_max_width_chars(36);
+    error.set_visible(false);
+    column.append(&error);
+    let apply = Rc::new(move |line| match save_place(place, line) {
+        Ok(()) => panels::start_again(),
+        Err(err) => {
+            error.set_text(&format!("Could not save this ring change: {err}"));
+            error.set_visible(true);
+        }
+    });
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::None);
     let mut apps: Vec<gio::DesktopAppInfo> = gio::AppInfo::all()
@@ -338,11 +352,8 @@ fn offer_apps(node: &gtk::Widget, overlay: &gtk::Overlay, place: usize, now: &st
         button.set_child(Some(&row));
         button.add_css_class("item");
         button.set_widget_name(&app.display_name().to_lowercase());
-        let close = close.clone();
-        button.connect_clicked(move |_| {
-            close();
-            save_place(place, Some(line.clone()));
-        });
+        let apply = apply.clone();
+        button.connect_clicked(move |_| apply(Some(line.clone())));
         list.append(&button);
     }
     list.set_filter_func({
@@ -352,9 +363,16 @@ fn offer_apps(node: &gtk::Widget, overlay: &gtk::Overlay, place: usize, now: &st
             wanted.is_empty() || row.child().is_some_and(|child| child.widget_name().contains(wanted.trim()))
         }
     });
-    search.connect_search_changed({
-        let list = list.clone();
-        move |_| list.invalidate_filter()
+    panels::bind_app_search(&search, &list);
+    search.connect_stop_search({
+        let close = close.clone();
+        move |search| {
+            if search.text().is_empty() {
+                close();
+            } else {
+                search.set_text("");
+            }
+        }
     });
     let scroll = gtk::ScrolledWindow::builder()
         .child(&list)
@@ -365,13 +383,7 @@ fn offer_apps(node: &gtk::Widget, overlay: &gtk::Overlay, place: usize, now: &st
     column.append(&scroll);
     let reset = gtk::Button::with_label("Put back the original");
     reset.add_css_class("item");
-    reset.connect_clicked({
-        let close = close.clone();
-        move |_| {
-            close();
-            save_place(place, None);
-        }
-    });
+    reset.connect_clicked(move |_| apply(None));
     column.append(&reset);
     // beside the circle, kept on the screen
     let at = node.compute_point(overlay, &gtk::graphene::Point::new(node.width() as f32 + 12.0, 0.0)).unwrap_or(gtk::graphene::Point::new(0.0, 0.0));
@@ -1272,18 +1284,30 @@ fn build(app: &gtk::Application) {
         for (i, ((name, icon, commands, highlight), (x, y))) in cfg.apps().into_iter().zip(PLACES).enumerate() {
             let node = ctx.node(&icon, &name, highlight, commands);
             node.add_css_class(&format!("n{}", i + 1));
+            let choose = {
+                let (node, overlay, name) = (node.downgrade(), overlay.downgrade(), name.clone());
+                Rc::new(move || {
+                    if let (Some(node), Some(overlay)) = (node.upgrade(), overlay.upgrade()) {
+                        offer_apps(node.upcast_ref(), &overlay, i + 1, &name);
+                    }
+                })
+            };
             let pick = gtk::GestureClick::new();
             pick.set_button(3);
-            pick.connect_pressed({
-                let (overlay, name) = (overlay.clone(), name.clone());
-                move |gesture, _, _, _| {
-                    if let Some(node) = gesture.widget() {
-                        offer_apps(&node, &overlay, i + 1, &name);
-                    }
-                }
-            });
+            let click = choose.clone();
+            pick.connect_pressed(move |_, _, _, _| click());
             node.add_controller(pick);
-            node.set_tooltip_text(Some(&format!("{name}\nRight-click to put another app here")));
+            let keys = gtk::EventControllerKey::new();
+            keys.connect_key_pressed(move |_, key, _, mods| {
+                if key == gtk::gdk::Key::Menu ||
+                    (key == gtk::gdk::Key::F10 && mods.contains(gtk::gdk::ModifierType::SHIFT_MASK)) {
+                    choose();
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+            node.add_controller(keys);
+            node.set_tooltip_text(Some(&format!("{name}\nRight-click or press Shift+F10 to choose another app")));
             node.update_property(&[gtk::accessible::Property::Label(&name)]);
             ctx.put(&overlay, &node, x, y);
             nodes.push(node);
