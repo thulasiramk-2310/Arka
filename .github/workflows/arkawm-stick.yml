@@ -32,6 +32,7 @@ env:
 
 jobs:
   stick:
+    if: github.ref == 'refs/heads/arkawm'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -53,6 +54,9 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      - name: Test the session launcher
+        run: python3 arkawm/session/test-launch.py
+
       - uses: sigstore/cosign-installer@v3
         with:
           cosign-release: v2.4.1
@@ -62,12 +66,14 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cosign login ghcr.io -u "${{ github.actor }}" -p "$TOKEN"
-          cosign verify --key cosign.pub "$IMAGE:latest" > /dev/null
-          echo "Signature OK for $IMAGE:latest"
+          skopeo inspect --raw "docker://$IMAGE:latest" > "$RUNNER_TEMP/base-manifest"
+          base="$IMAGE@$(skopeo manifest-digest "$RUNNER_TEMP/base-manifest")"
+          cosign verify --key cosign.pub "$base" > /dev/null
+          echo "BASE=$base" >> "$GITHUB_ENV"
 
       - name: Build
         run: |
-          sudo podman build --pull=newer -f arkawm/image/Containerfile \
+          sudo podman build --pull=newer --build-arg BASE="$BASE" -f arkawm/image/Containerfile \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             --label org.opencontainers.image.revision=${{ github.sha }} \
             -t localhost/arka:arkawm arkawm
@@ -77,7 +83,7 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
-          sudo podman push --digestfile digest localhost/arka:arkawm "docker://$IMAGE:$TAG"
+          sudo podman push --digestfile digest localhost/arka:arkawm "docker://$IMAGE:candidate-arkawm-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           echo "DIGEST=$(sudo cat digest)" >> "$GITHUB_ENV"
 
       - name: Sign and verify
@@ -87,16 +93,17 @@ jobs:
         run: |
           cosign sign -y --key env://COSIGN_PRIVATE_KEY "$IMAGE@$DIGEST"
           cosign verify --key cosign.pub "$IMAGE@$DIGEST" > /dev/null
-          echo "Published and signed: $IMAGE:$TAG ($DIGEST)"
+          echo "Verified $IMAGE@$DIGEST"
 
       - name: Install into a disk image
         run: |
           # No serial console: a forced console=ttyS0 crash-looped agetty on the Nokia.
           # The installed system takes its updates from the signed :arkawm tag.
           sudo truncate -s "$SIZE" /mnt/arka-stick.raw
-          sudo podman run --rm --privileged --pid=host --security-opt label=disable \
+          sudo podman pull "$IMAGE@$DIGEST"
+          sudo podman run --pull=never --rm --privileged --pid=host --security-opt label=disable \
             -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v /mnt:/output \
-            localhost/arka:arkawm \
+            "$IMAGE@$DIGEST" \
             bootc install to-disk --via-loopback --generic-image \
               --target-imgref "$IMAGE:$TAG" --filesystem xfs /output/arka-stick.raw
           sudo du -sh --apparent-size /mnt/arka-stick.raw
@@ -120,3 +127,7 @@ jobs:
           compression-level: 0
           retention-days: 3
           if-no-files-found: error
+
+      - name: Publish the signed image used for the stick
+        run: |
+          sudo skopeo copy --all --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$IMAGE:$TAG"
