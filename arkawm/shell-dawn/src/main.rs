@@ -1736,7 +1736,7 @@ fn build(app: &gtk::Application) {
         privacy_rows.push((mark, status));
         privacy_lines.push(row);
     }
-    let privacy_note = gtk::Label::new(Some("Waiting for a recent check from the privacy service."));
+    let privacy_note = gtk::Label::new(Some(privacy::Service::Running.note()));
     privacy_note.add_css_class("dim");
     privacy_note.set_wrap(true);
     privacy_note.set_xalign(0.0);
@@ -2276,7 +2276,9 @@ fn build(app: &gtk::Application) {
     // Privacy settings are read on another thread every 30 seconds.
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || loop {
-        if send.send((privacy::read(), automatic_updates())).is_err() {
+        let snapshot = privacy::read();
+        let service = if snapshot.is_some() { privacy::Service::Running } else { privacy::service() };
+        if send.send((snapshot, automatic_updates(), service)).is_err() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_secs(privacy::POLL));

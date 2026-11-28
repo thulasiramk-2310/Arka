@@ -79,6 +79,54 @@ impl Snapshot {
     }
 }
 
+/// Whether the privacy service is there at all, so the note under the card can say why there is
+/// no check to show.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Service {
+    NotInstalled,
+    NotRunning,
+    Running,
+}
+
+impl Service {
+    pub fn note(self) -> &'static str {
+        match self {
+            Self::NotInstalled => "The ArkaOS privacy service is not installed on this computer, so these settings cannot be checked here.",
+            Self::NotRunning => "The ArkaOS privacy service is installed but not running, so these settings cannot be checked. Start it with: sudo systemctl start arkad",
+            Self::Running => "No recent check from the privacy service.",
+        }
+    }
+}
+
+pub fn service() -> Service {
+    let running = (|| {
+        let bus = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE).ok()?;
+        bus.call_sync(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameHasOwner",
+            Some(&(SERVICE,).to_variant()),
+            Some(glib::VariantTy::new("(b)").ok()?),
+            gio::DBusCallFlags::NO_AUTO_START,
+            3000,
+            gio::Cancellable::NONE,
+        )
+        .ok()?
+        .child_value(0)
+        .get::<bool>()
+    })()
+    .unwrap_or(false);
+    let installed = ["/usr/lib/systemd/system/arkad.service", "/etc/systemd/system/arkad.service"]
+        .iter()
+        .any(|unit| std::path::Path::new(unit).exists());
+    match (running, installed) {
+        (true, _) => Service::Running,
+        (false, true) => Service::NotRunning,
+        (false, false) => Service::NotInstalled,
+    }
+}
+
 pub fn read() -> Option<Snapshot> {
     let bus = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE).ok()?;
     let call = |method, args: glib::Variant, reply| {
@@ -109,6 +157,14 @@ pub fn read() -> Option<Snapshot> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn each_service_state_has_its_own_note() {
+        use super::Service::*;
+        let notes = [NotInstalled.note(), NotRunning.note(), Running.note()];
+        assert!(notes[0] != notes[1] && notes[1] != notes[2] && notes[0] != notes[2]);
+        assert_eq!(Running.note(), "No recent check from the privacy service.");
+    }
+
     use super::*;
 
     #[test]
