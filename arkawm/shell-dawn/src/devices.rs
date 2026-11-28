@@ -31,6 +31,7 @@ pub struct Extras {
     pub battery: Option<(u8, Charge)>,
     /// "power-saver", "balanced" or "performance", when the power modes are available.
     pub power: Option<String>,
+    pub supported_profiles: Vec<String>,
     /// The sound outputs (name, description) and which one is in use.
     pub outputs: Vec<(String, String)>,
     pub output: Option<String>,
@@ -40,33 +41,56 @@ pub struct Extras {
 pub enum Charge {
     Charging,
     Full,
+    NotCharging,
+    Unknown,
     OnBattery,
 }
 
 pub fn read_extras() -> Extras {
+    let (power, supported_profiles) = run(3, "powerprofilesctl", &["list"])
+        .map(|text| parse_profiles(&text)).unwrap_or_default();
     Extras {
         battery: battery(),
-        power: run(3, "powerprofilesctl", &["get"]).ok().filter(|mode| !mode.is_empty()),
+        power,
+        supported_profiles,
         outputs: run(3, "pactl", &["list", "sinks"]).map(|text| parse_sinks(&text)).unwrap_or_default(),
         output: run(3, "pactl", &["get-default-sink"]).ok().filter(|name| !name.is_empty()),
     }
 }
 
+fn parse_profiles(text: &str) -> (Option<String>, Vec<String>) {
+    let mut active = None;
+    let mut available = Vec::new();
+    for line in text.lines().map(str::trim) {
+        let selected = line.starts_with('*');
+        let name = line.trim_start_matches('*').trim().strip_suffix(':');
+        if let Some(profile @ ("power-saver" | "balanced" | "performance")) = name {
+            available.push(profile.to_owned());
+            if selected { active = Some(profile.to_owned()); }
+        }
+    }
+    (active, available)
+}
+
 fn battery() -> Option<(u8, Charge)> {
     let dir = std::fs::read_dir("/sys/class/power_supply").ok()?.flatten().map(|entry| entry.path()).find(|path| {
         std::fs::read_to_string(path.join("type")).is_ok_and(|kind| kind.trim() == "Battery")
+            && !std::fs::read_to_string(path.join("scope")).is_ok_and(|scope| scope.trim() == "Device")
+            && !std::fs::read_to_string(path.join("present")).is_ok_and(|value| value.trim() == "0")
             && path.join("capacity").exists()
     })?;
     let level = std::fs::read_to_string(dir.join("capacity")).ok()?.trim().parse().ok()?;
     let status = std::fs::read_to_string(dir.join("status")).unwrap_or_default();
-    Some((level, parse_charge(&status)))
+    (level <= 100).then(|| (level, parse_charge(&status)))
 }
 
 pub fn parse_charge(status: &str) -> Charge {
     match status.trim() {
         "Charging" => Charge::Charging,
-        "Full" | "Not charging" => Charge::Full,
-        _ => Charge::OnBattery,
+        "Full" => Charge::Full,
+        "Not charging" => Charge::NotCharging,
+        "Discharging" => Charge::OnBattery,
+        _ => Charge::Unknown,
     }
 }
 
@@ -179,6 +203,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shows_only_reported_profiles_and_selection() {
+        let (active, supported) = parse_profiles("  power-saver:\n    Driver: platform_profile\n* balanced:\n");
+        assert_eq!(active.as_deref(), Some("balanced"));
+        assert_eq!(supported, ["power-saver", "balanced"]);
+        assert_eq!(parse_profiles("unknown"), (None, vec![]));
+    }
+
+    #[test]
     fn sinks_are_read_with_their_descriptions() {
         let text = "Sink #58\n\tState: RUNNING\n\tName: alsa_output.analog\n\tDescription: Speakers\n\nSink #61\n\tName: bluez_output.headset\n\tDescription: WH-1000XM4\n";
         assert_eq!(
@@ -199,7 +231,10 @@ mod tests {
     #[test]
     fn battery_states() {
         assert_eq!(parse_charge("Charging\n"), Charge::Charging);
-        assert_eq!(parse_charge("Not charging"), Charge::Full);
+        assert_eq!(parse_charge("Full"), Charge::Full);
+        assert_eq!(parse_charge("Not charging"), Charge::NotCharging);
+        assert_eq!(parse_charge("Unknown"), Charge::Unknown);
+        assert_eq!(parse_charge(""), Charge::Unknown);
         assert_eq!(parse_charge("Discharging"), Charge::OnBattery);
     }
 }

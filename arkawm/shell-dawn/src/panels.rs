@@ -834,13 +834,6 @@ impl Shell {
         for (mode, button) in power_modes {
             let me = shell.clone();
             button.connect_clicked(move |_| {
-                for (other, choice) in &me.power_modes {
-                    if *other == mode {
-                        choice.add_css_class("on");
-                    } else {
-                        choice.remove_css_class("on");
-                    }
-                }
                 me.in_background(move || match crate::devices::set_power(mode) {
                     Ok(()) => Event::Extras(crate::devices::read_extras()),
                     Err(why) => Event::Failed("The power mode did not change".into(), why),
@@ -1445,15 +1438,18 @@ impl Shell {
         if let Some((level, charge)) = extras.battery {
             let (icon, state) = match charge {
                 Charge::Charging => ("battery-charging-bold", "charging"),
-                Charge::Full => ("battery-high-bold", "plugged in"),
+                Charge::Full => ("battery-high-bold", "full"),
+                Charge::NotCharging => ("battery-high-bold", "not charging"),
+                Charge::Unknown => ("battery-high-bold", "charging status unknown"),
                 Charge::OnBattery if level <= 20 => ("battery-low-bold", "on battery"),
                 Charge::OnBattery => ("battery-high-bold", "on battery"),
             };
             self.battery_icon.set_from_file(Some(self.ctx.cfg.file(&format!("{icon}.svg"))));
             self.battery_text.set_text(&format!("{level}%  ·  {state}"));
         }
-        self.power_row.set_visible(extras.power.is_some());
+        self.power_row.set_visible(!extras.supported_profiles.is_empty());
         for (mode, choice) in &self.power_modes {
+            choice.set_visible(extras.supported_profiles.iter().any(|name| name == mode));
             if extras.power.as_deref() == Some(*mode) {
                 choice.add_css_class("on");
             } else {
