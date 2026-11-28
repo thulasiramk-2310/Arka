@@ -33,6 +33,22 @@ pub fn dns_paused(value: &str) -> bool {
     DnsStatus::from(value) == DnsStatus::PausedForSignIn
 }
 
+/// Encrypted DNS is set up and its server answers on port 443, but name
+/// lookups fail on this network (arkad: ServerUnreachable).
+pub fn dns_unreachable(value: &str) -> bool {
+    DnsStatus::from(value) == DnsStatus::ServerUnreachable
+}
+
+/// Website names don't load and the encrypted DNS server can't be connected to
+/// (arkad: Offline).
+pub fn dns_offline(value: &str) -> bool {
+    DnsStatus::from(value) == DnsStatus::Offline
+}
+
+/// The tray's wording for those two states.
+pub const DNS_UNREACHABLE_TEXT: &str = "Encrypted DNS lookups fail on this network.";
+pub const DNS_OFFLINE_TEXT: &str = "Website names don't load on this network. It may have no internet access, need a sign-in page, or block the DNS server.";
+
 pub fn browser_active(mode: &str, sandbox: &str) -> bool {
     BrowserSandbox::from(mode).is_isolated() && SandboxStatus::from(sandbox).is_active()
 }
@@ -47,6 +63,10 @@ pub struct Enforcement {
     pub dns_user_off: bool,
     /// Encrypted DNS is paused for this network's sign-in page.
     pub dns_paused: bool,
+    /// Lookups to the encrypted DNS server fail on this network.
+    pub dns_unreachable: bool,
+    /// Lookups fail and the server can't be connected to either.
+    pub dns_offline: bool,
     pub hostname: bool,
     pub ipv6: bool,
     pub firewall: bool,
@@ -73,6 +93,10 @@ impl Enforcement {
                     "Unencrypted on this network (your choice)".into()
                 } else if self.dns_paused {
                     "Paused for this network's sign-in page".into()
+                } else if self.dns_unreachable {
+                    DNS_UNREACHABLE_TEXT.into()
+                } else if self.dns_offline {
+                    DNS_OFFLINE_TEXT.into()
                 } else {
                     self.dns_detail.clone()
                 },
@@ -95,7 +119,7 @@ impl Enforcement {
     pub fn down(&self) -> Vec<&'static str> {
         self.rows()
             .into_iter()
-            .filter(|r| !r.active && !(r.name == "Encrypted DNS" && (self.dns_user_off || self.dns_paused)))
+            .filter(|r| !r.active && !(r.name == "Encrypted DNS" && (self.dns_user_off || self.dns_paused || self.dns_unreachable || self.dns_offline)))
             .map(|r| r.name)
             .collect()
     }
@@ -332,11 +356,14 @@ pub enum PortalAction {
 /// previous value: LIMITED then PORTAL still asks, and a repeated PORTAL on the
 /// same activation does not. It asks only while DNS is reported Encrypted, so
 /// it never offers to pause what is already off or paused, and never over a VPN.
+/// ServerUnreachable and Offline count too: a sign-in page is the usual reason
+/// the encrypted server can't be reached (before sign-in the network often
+/// blocks port 443 to it as well), and pausing is the way past it.
 /// LIMITED and FULL ask nothing.
 pub fn portal_action(new: u32, dns: &DnsStatus, primary_is_vpn: bool, activation: &str, offered_for: Option<&str>) -> PortalAction {
     if new == CONNECTIVITY_PORTAL
         && !primary_is_vpn
-        && dns.is_encrypted()
+        && (dns.is_encrypted() || matches!(dns, DnsStatus::ServerUnreachable | DnsStatus::Offline))
         && offered_for != Some(activation)
     {
         PortalAction::Offer
@@ -469,6 +496,8 @@ mod tests {
             dns_ok: true,
             dns_user_off: false,
             dns_paused: false,
+            dns_unreachable: false,
+            dns_offline: false,
             hostname: true,
             ipv6: true,
             firewall: true,
@@ -639,6 +668,31 @@ mod tests {
     }
 
     #[test]
+    fn an_unreachable_or_offline_dns_is_amber_with_its_own_wording_and_never_alarms() {
+        for (value, text) in [("ServerUnreachable", DNS_UNREACHABLE_TEXT), ("Offline", DNS_OFFLINE_TEXT)] {
+            let mut e = enf_all_on();
+            e.dns_ok = dns_active(value);
+            e.dns_user_off = dns_user_off(value);
+            e.dns_paused = dns_paused(value);
+            e.dns_unreachable = dns_unreachable(value);
+            e.dns_offline = dns_offline(value);
+            e.dns_detail = value.into();
+            assert!(!e.dns_ok && !e.all_active(), "never claims everything is in place");
+            assert!(e.down().is_empty(), "the network's doing is not a failure of the setting");
+            assert_eq!(level(&e, false), Level::Warn);
+            let mut n = Notifier::new(60, 0);
+            assert!(n.evaluate(&[], &e, 1000).is_none());
+            assert!(n.evaluate(&[], &e, 1100).is_none());
+            let dns = e.rows().into_iter().find(|r| r.name == "Encrypted DNS").unwrap();
+            assert_eq!(dns.detail, text);
+            assert!(!dns.active);
+        }
+        assert_eq!(DNS_UNREACHABLE_TEXT, "Encrypted DNS lookups fail on this network.");
+        assert!(dns_unreachable("ServerUnreachable") && !dns_unreachable("Offline") && !dns_unreachable("Encrypted"));
+        assert!(dns_offline("Offline") && !dns_offline("ServerUnreachable"));
+    }
+
+    #[test]
     fn connectivity_changes_decide_the_portal_action() {
         use DnsStatus::*;
         use PortalAction::*;
@@ -657,6 +711,18 @@ mod tests {
             (p, Encrypted, false, Some(other), Offer),
             (p, ForcedPlaintext, false, None, Nothing),
             (p, PausedForSignIn, false, None, Nothing),
+            // The encrypted server can't be reached: a sign-in page is the likely cause.
+            (p, ServerUnreachable, false, None, Offer),
+            (p, ServerUnreachable, false, Some(act), Nothing),
+            (p, ServerUnreachable, true, None, Nothing),
+            (l, ServerUnreachable, false, None, Nothing),
+            (f, ServerUnreachable, false, None, Nothing),
+            // Before sign-in a real portal usually blocks the server on 443 too.
+            (p, Offline, false, None, Offer),
+            (p, Offline, false, Some(act), Nothing),
+            (p, Offline, true, None, Nothing),
+            (l, Offline, false, None, Nothing),
+            (f, Offline, false, None, Nothing),
             (p, Encrypted, true, None, Nothing),
             (p, Degraded, false, None, Nothing),
             (p, Unknown("Initializing".into()), false, None, Nothing),

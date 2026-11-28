@@ -105,8 +105,8 @@ fn page(title: &str, sub: &str, body: &impl IsA<gtk4::Widget>) -> gtk4::Scrolled
 /// The narrowest a setting row is drawn. Two columns need twice this plus the gap between them.
 const ROW_MIN_WIDTH: i32 = 360;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Row { Checking, Configured, Attention, Unavailable, Stale, OffHere, Paused }
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Row { Checking, Configured, Attention, Unavailable, Stale, OffHere, Paused, Blocked }
 
 /// One setting: what it does (never a promise of protection) + its status.
 struct SettingRow { dot: gtk4::Box, state: gtk4::Label, act: gtk4::Label }
@@ -160,6 +160,9 @@ impl SettingRow {
             Row::Stale => ("Not recently checked", None),
             Row::OffHere => ("Off on this network", Some("warn")),
             Row::Paused => ("Paused for sign-in", Some("warn")),
+            // Encrypted DNS is set up but its server can't be reached here. The
+            // note under the list says so, and Re-apply cannot change a network.
+            Row::Blocked => ("Needs attention", Some("warn")),
         };
         self.state.set_text(text);
         if let Some(c) = class {
@@ -183,7 +186,7 @@ struct Summary { dot: gtk4::Box, title: gtk4::Label, segs: Vec<gtk4::Box> }
 impl Summary {
     fn set(&self, states: &[Row]) {
         let in_place = states.iter().filter(|s| **s == Row::Configured).count();
-        let attention = states.iter().filter(|s| matches!(s, Row::Attention | Row::OffHere | Row::Paused)).count();
+        let attention = states.iter().filter(|s| matches!(s, Row::Attention | Row::OffHere | Row::Paused | Row::Blocked)).count();
         let unknown = states.iter().all(|s| matches!(s, Row::Unavailable));
         self.title.set_text(&summary_title(states));
         for c in ["ok", "warn"] { self.dot.remove_css_class(c); }
@@ -194,7 +197,7 @@ impl Summary {
             for c in ["ok", "warn"] { seg.remove_css_class(c); }
             match st {
                 Row::Configured => seg.add_css_class("ok"),
-                Row::Attention | Row::OffHere | Row::Paused => seg.add_css_class("warn"),
+                Row::Attention | Row::OffHere | Row::Paused | Row::Blocked => seg.add_css_class("warn"),
                 _ => {}
             }
         }
@@ -211,7 +214,7 @@ fn summary_title(states: &[Row]) -> String {
     }
     let n = states.len();
     let in_place = states.iter().filter(|s| **s == Row::Configured).count();
-    let attention = states.iter().filter(|s| matches!(s, Row::Attention | Row::OffHere | Row::Paused)).count();
+    let attention = states.iter().filter(|s| matches!(s, Row::Attention | Row::OffHere | Row::Paused | Row::Blocked)).count();
     match attention {
         0 if in_place == n => format!("{n} of {n} settings in place"),
         0 => format!("{in_place} of {n} settings in place"),
@@ -944,6 +947,20 @@ mod presentation_tests {
     }
 }
 
+/// How arkad's DNS status is shown in the list. A server that can't be reached
+/// needs attention; no lookups and no server connection means it can't be checked, so
+/// it is unavailable and not counted as in place.
+fn dns_row(status: &DnsStatus) -> Row {
+    match status {
+        DnsStatus::Unknown(_) => Row::Checking,
+        DnsStatus::ForcedPlaintext => Row::OffHere,
+        DnsStatus::PausedForSignIn => Row::Paused,
+        DnsStatus::ServerUnreachable => Row::Blocked,
+        DnsStatus::Offline => Row::Unavailable,
+        d => if d.is_encrypted() { Row::Configured } else { Row::Attention },
+    }
+}
+
 fn apply_privacy(s: &DashboardState, rows: [&SettingRow; 6], summary: &Summary, fresh: &gtk4::Label, tech: &gtk4::Label) {
     if !s.available {
         for r in rows { r.set(Row::Unavailable); }
@@ -956,12 +973,7 @@ fn apply_privacy(s: &DashboardState, rows: [&SettingRow; 6], summary: &Summary, 
     let age = now.saturating_sub(s.last_check);
     let stale = !s.check_is_fresh_at(now);
     let b = |v: bool| if v { Row::Configured } else { Row::Attention };
-    let dns = match &s.dns_status {
-        DnsStatus::Unknown(_) => Row::Checking,
-        DnsStatus::ForcedPlaintext => Row::OffHere,
-        DnsStatus::PausedForSignIn => Row::Paused,
-        d => b(d.is_encrypted()),
-    };
+    let dns = dns_row(&s.dns_status);
     let sandbox = match (&s.sandbox_status, &s.browser_sandbox) {
         (SandboxStatus::Unknown(_), _) | (_, BrowserSandbox::Unknown(_)) => Row::Checking,
         (st, br) => b(st.is_active() && br.is_isolated()),
@@ -1166,56 +1178,145 @@ mod dns_exception_tests {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum DnsMode { Allow, Restore, Resume }
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum DnsMode {
+    Allow,
+    Restore,
+    Resume,
+}
 
 type DnsTarget = std::rc::Rc<std::cell::RefCell<Option<(DnsMode, String)>>>;
 
-/// Does a name lookup through the system resolver work right now? A strict
-/// encrypted-DNS configuration can be fully in place while the network blocks
-/// it, so the configuration check alone can't tell.
-fn lookups_work() -> bool {
-    std::process::Command::new("timeout")
-        .args(["6", "resolvectl", "query", "--legend=no", "--cache=no", "-t", "A", "fedoraproject.org"])
-        .output().map(|o| o.status.success()).unwrap_or(false)
+/// What the box under the list offers for arkad's DNS status. arkad decides
+/// whether lookups work; the dashboard does not run any lookup of its own.
+fn dns_box_mode(status: &DnsStatus) -> Option<DnsMode> {
+    match status {
+        DnsStatus::PausedForSignIn => Some(DnsMode::Resume),
+        DnsStatus::ForcedPlaintext => Some(DnsMode::Restore),
+        DnsStatus::ServerUnreachable => Some(DnsMode::Allow),
+        DnsStatus::Offline => Some(DnsMode::Allow),
+        _ => None,
+    }
+}
+
+/// The server's name from arkad's resolver drop-in ("DNS=9.9.9.9#dns.quad9.net"):
+/// the name after the '#', else the address, else None.
+fn dns_server_name(conf: &str) -> Option<String> {
+    let line = conf.lines().find_map(|l| l.trim().strip_prefix("DNS="))?;
+    let first = line.split_whitespace().next()?;
+    let (addr, name) = first.split_once('#').unwrap_or((first, ""));
+    let shown = if name.is_empty() { addr } else { name };
+    (!shown.is_empty()).then(|| shown.chars().filter(|c| !c.is_control()).take(64).collect())
+}
+
+fn dns_server_label() -> String {
+    std::fs::read_to_string("/etc/systemd/resolved.conf.d/99-arkad-dot.conf").ok()
+        .and_then(|c| dns_server_name(&c))
+        .unwrap_or_else(|| "the DNS server".to_string())
+}
+
+/// What a network that can see lookups learns if the user takes the exception.
+const DNS_ALLOW_COST: &str = "If you allow unencrypted DNS on this network only, that network can see which sites you look up.";
+
+fn dns_box_note(status: &DnsStatus, mode: DnsMode, conn: &str, server: &str) -> String {
+    if *status == DnsStatus::Offline {
+        return format!("Website names don't load on this network. It may have no internet access, need a sign-in page, or block the DNS server. {DNS_ALLOW_COST}");
+    }
+    match mode {
+        DnsMode::Resume => format!("Encrypted DNS paused on \u{201c}{conn}\u{201d} for its sign-in page."),
+        DnsMode::Allow => format!(
+            "Encrypted DNS is set up, but lookups to its server ({server}) fail on this network, so website names \
+             don't load. The network may block encrypted DNS. {DNS_ALLOW_COST}"),
+        DnsMode::Restore => format!("Unencrypted DNS is allowed on \u{201c}{conn}\u{201d}."),
+    }
+}
+
+fn dns_box_button(mode: DnsMode) -> &'static str {
+    match mode {
+        DnsMode::Resume => "Turn encrypted DNS back on",
+        DnsMode::Allow => "Allow on this network only",
+        DnsMode::Restore => "Require encryption here again",
+    }
 }
 
 fn update_dns_box(s: &DashboardState, bx: &gtk4::Box, note: &gtk4::Label, btn: &gtk4::Button, target: &DnsTarget) {
-    if !s.available || matches!(s.dns_status, DnsStatus::Unknown(_)) { bx.set_visible(false); return; }
-    let forced = s.dns_status == DnsStatus::ForcedPlaintext;
-    let paused = s.dns_status == DnsStatus::PausedForSignIn;
-    // A live lookup at most every 30 s, not on every refresh.
-    thread_local!(static LAST: std::cell::Cell<(u64, bool, bool)> = const { std::cell::Cell::new((0, false, false)) });
+    let mode = if s.available { dns_box_mode(&s.dns_status) } else { None };
+    let Some(mode) = mode else {
+        bx.set_visible(false);
+        DNS_BOX_LAST.with(|l| l.set((0, None)));
+        return;
+    };
+    // The connection name is looked up (nmcli) at most every 30 s while the
+    // state stays the same, not on every refresh.
     let now = now_secs();
-    if LAST.with(|l| { let (t, f, p) = l.get(); now.saturating_sub(t) < 30 && f == forced && p == paused }) { return; }
-    LAST.with(|l| l.set((now, forced, paused)));
+    if DNS_BOX_LAST.with(|l| { let (t, m) = l.get(); now.saturating_sub(t) < 30 && m == Some(mode) }) { return; }
+    DNS_BOX_LAST.with(|l| l.set((now, Some(mode))));
+    let status = s.dns_status.clone();
     let (bx, note, btn, target) = (bx.clone(), note.clone(), btn.clone(), target.clone());
     glib::spawn_future_local(async move {
-        // Offer the exception only when lookups actually fail; offer to undo it
-        // whenever it's in use.
-        let (conn, failing) = gtk4::gio::spawn_blocking(move || {
+        let (conn, server) = gtk4::gio::spawn_blocking(move || {
             let conn = active_connection();
-            let failing = !forced && !paused && conn.is_some() && !lookups_work();
-            (conn, failing)
-        }).await.unwrap_or((None, false));
-        let mode = if paused { DnsMode::Resume } else if forced { DnsMode::Restore } else if failing { DnsMode::Allow } else { bx.set_visible(false); return };
+            (conn, if mode == DnsMode::Allow { dns_server_label() } else { String::new() })
+        }).await.unwrap_or((None, String::new()));
         let Some(conn) = conn else { bx.set_visible(false); return };
-        if mode == DnsMode::Resume {
-            note.set_text(&format!("Encrypted DNS paused on \u{201c}{conn}\u{201d} for its sign-in page."));
-            btn.set_label("Turn encrypted DNS back on");
-        } else if mode == DnsMode::Allow {
-            note.set_text(&format!(
-                "Website names aren't resolving on \u{201c}{conn}\u{201d}. Some networks (hotels, cafés, \
-                 sign-in pages) block encrypted DNS. You can allow unencrypted DNS on this network only; \
-                 that network can then see which sites you look up."));
-            btn.set_label("Allow on this network only");
-        } else {
-            note.set_text(&format!("Unencrypted DNS is allowed on \u{201c}{conn}\u{201d}."));
-            btn.set_label("Require encryption here again");
-        }
+        note.set_text(&dns_box_note(&status, mode, &conn, &server));
+        btn.set_label(dns_box_button(mode));
         *target.borrow_mut() = Some((mode, conn));
         bx.set_visible(true);
     });
+}
+
+thread_local!(static DNS_BOX_LAST: std::cell::Cell<(u64, Option<DnsMode>)> = const { std::cell::Cell::new((0, None)) });
+
+#[cfg(test)]
+mod dns_status_tests {
+    use super::*;
+
+    #[test]
+    fn each_dns_status_has_its_row_and_only_encrypted_is_configured() {
+        assert_eq!(dns_row(&DnsStatus::Encrypted), Row::Configured);
+        assert_eq!(dns_row(&DnsStatus::ServerUnreachable), Row::Blocked);
+        assert_eq!(dns_row(&DnsStatus::Offline), Row::Unavailable);
+        assert_eq!(dns_row(&DnsStatus::PausedForSignIn), Row::Paused);
+        assert_eq!(dns_row(&DnsStatus::ForcedPlaintext), Row::OffHere);
+        assert_eq!(dns_row(&DnsStatus::Unknown("x".into())), Row::Checking);
+        for d in [DnsStatus::Plaintext, DnsStatus::Degraded, DnsStatus::Error] {
+            assert_eq!(dns_row(&d), Row::Attention);
+        }
+    }
+
+    #[test]
+    fn neither_new_state_lets_the_summary_say_six_of_six() {
+        use Row::*;
+        let rest = [Configured; 5];
+        let with = |d: Row| { let mut v = vec![d]; v.extend(rest); v };
+        assert_eq!(summary_title(&with(dns_row(&DnsStatus::ServerUnreachable))), "5 of 6 in place, 1 needs attention");
+        assert_eq!(summary_title(&with(dns_row(&DnsStatus::Offline))), "5 of 6 settings in place");
+    }
+
+    #[test]
+    fn the_box_follows_arkads_status_and_the_wording_is_exact() {
+        assert_eq!(dns_box_mode(&DnsStatus::Encrypted), None);
+        assert_eq!(dns_box_mode(&DnsStatus::Plaintext), None);
+        assert_eq!(dns_box_mode(&DnsStatus::Unknown("Initializing".into())), None);
+        assert_eq!(dns_box_mode(&DnsStatus::ServerUnreachable), Some(DnsMode::Allow));
+        assert_eq!(dns_box_mode(&DnsStatus::Offline), Some(DnsMode::Allow));
+        assert_eq!(dns_box_mode(&DnsStatus::PausedForSignIn), Some(DnsMode::Resume));
+        assert_eq!(dns_box_mode(&DnsStatus::ForcedPlaintext), Some(DnsMode::Restore));
+        assert_eq!(dns_box_note(&DnsStatus::ServerUnreachable, DnsMode::Allow, "Cafe", "dns.quad9.net"),
+            "Encrypted DNS is set up, but lookups to its server (dns.quad9.net) fail on this network, so website names don't load. The network may block encrypted DNS. If you allow unencrypted DNS on this network only, that network can see which sites you look up.");
+        assert_eq!(dns_box_button(DnsMode::Allow), "Allow on this network only");
+        assert_eq!(dns_box_note(&DnsStatus::Offline, DnsMode::Allow, "Cafe", ""),
+            "Website names don't load on this network. It may have no internet access, need a sign-in page, or block the DNS server. If you allow unencrypted DNS on this network only, that network can see which sites you look up.");
+    }
+
+    #[test]
+    fn the_server_name_comes_from_the_resolver_drop_in() {
+        assert_eq!(dns_server_name("[Resolve]\nDNS=9.9.9.9#dns.quad9.net\nDNSOverTLS=yes\n").as_deref(), Some("dns.quad9.net"));
+        assert_eq!(dns_server_name("[Resolve]\nDNS=9.9.9.9\n").as_deref(), Some("9.9.9.9"));
+        assert_eq!(dns_server_name("[Resolve]\nDNSOverTLS=yes\n"), None);
+        assert_eq!(dns_server_name("DNS=\n"), None);
+    }
 }
 
 #[cfg(test)]

@@ -7,6 +7,12 @@ pub enum DnsStatus {
     /// Encrypted DNS is switched off on the running connection only, so the
     /// network's own sign-in page can load. The saved profile is unchanged.
     PausedForSignIn,
+    /// Encrypted DNS is set up and its server answers a connection on port 443,
+    /// but name lookups still fail (the network may block encrypted DNS).
+    ServerUnreachable,
+    /// Lookups fail and the encrypted DNS server can't be connected to either:
+    /// no internet, a sign-in page first, or a network that blocks it.
+    Offline,
     Error,
     Unknown(String),
 }
@@ -24,6 +30,8 @@ impl DnsStatus {
             Self::Degraded        => "Degraded",
             Self::ForcedPlaintext => "ForcedPlaintext",
             Self::PausedForSignIn => "PausedForSignIn",
+            Self::ServerUnreachable => "ServerUnreachable",
+            Self::Offline         => "Offline",
             Self::Error           => "Error",
             Self::Unknown(s)      => s,
         }
@@ -38,6 +46,8 @@ impl From<String> for DnsStatus {
             "Degraded"        => Self::Degraded,
             "ForcedPlaintext" => Self::ForcedPlaintext,
             "PausedForSignIn" => Self::PausedForSignIn,
+            "ServerUnreachable" => Self::ServerUnreachable,
+            "Offline"         => Self::Offline,
             "Error"           => Self::Error,
             _                 => Self::Unknown(s),
         }
@@ -59,7 +69,7 @@ mod tests {
     #[test]
     fn only_encrypted_is_positive() {
         assert!(DnsStatus::from("Encrypted").is_encrypted());
-        for value in ["Plaintext", "Degraded", "ForcedPlaintext", "PausedForSignIn", "Error", "Unknown", "Initializing", "", "DoT active", "future-state"] {
+        for value in ["Plaintext", "Degraded", "ForcedPlaintext", "PausedForSignIn", "ServerUnreachable", "Offline", "Error", "Unknown", "Initializing", "", "DoT active", "future-state"] {
             assert!(!DnsStatus::from(value).is_encrypted(), "{value}");
         }
     }
@@ -70,5 +80,15 @@ mod tests {
         assert_eq!(s, DnsStatus::PausedForSignIn);
         assert_eq!(s.as_str(), "PausedForSignIn");
         assert!(!s.is_encrypted());
+    }
+
+    #[test]
+    fn the_reachability_statuses_round_trip_and_are_not_encrypted() {
+        for (text, want) in [("ServerUnreachable", DnsStatus::ServerUnreachable), ("Offline", DnsStatus::Offline)] {
+            let s = DnsStatus::from(text);
+            assert_eq!(s, want);
+            assert_eq!(s.as_str(), text);
+            assert!(!s.is_encrypted());
+        }
     }
 }

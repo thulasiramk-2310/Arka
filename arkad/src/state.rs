@@ -12,9 +12,12 @@ impl ArkadState {
             // nothing to re-apply, and retrying would log a "drift" every cycle.
             // The dashboard and tray still show DNS as unencrypted there. The same
             // holds while encrypted DNS is paused for a sign-in page: the pause
-            // ends by itself (or is lifted), and re-applying cannot help.
+            // ends by itself (or is lifted), and re-applying cannot help. A server
+            // that can't be reached, or no internet at all, is the network's doing:
+            // the resolver is configured, and restarting it would only loop.
             "dns" => self.dns_status.is_encrypted()
-                || matches!(self.dns_status, DnsStatus::ForcedPlaintext | DnsStatus::PausedForSignIn),
+                || matches!(self.dns_status, DnsStatus::ForcedPlaintext | DnsStatus::PausedForSignIn
+                    | DnsStatus::ServerUnreachable | DnsStatus::Offline),
             "hostname" => self.hostname_privacy,
             "ipv6" => self.ipv6_privacy,
             "firewall" => self.firewall,
@@ -85,6 +88,10 @@ mod tests {
         assert!(s.control_healthy("dns"));
         s.dns_status = DnsStatus::PausedForSignIn;
         assert!(s.control_healthy("dns"));
+        for d in [DnsStatus::ServerUnreachable, DnsStatus::Offline] {
+            s.dns_status = d;
+            assert!(s.control_healthy("dns"));
+        }
         for d in [DnsStatus::Plaintext, DnsStatus::Degraded, DnsStatus::Error] {
             s.dns_status = d;
             assert!(!s.control_healthy("dns"));

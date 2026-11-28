@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use arka_shell_common::DnsStatus;
@@ -18,6 +19,10 @@ pub struct DnsEnforcer {
     log: EventLog,
     pauses: Mutex<PauseTracker>,
     probe: Arc<dyn NmProbe>,
+    reach: Arc<Mutex<ReachTracker>>,
+    prober: Arc<dyn ReachProbe>,
+    /// How long a LIMITED or PORTAL reading must hold before it is probed.
+    settle: Duration,
 }
 
 /// Remembers which connections have encrypted DNS paused for a sign-in page
@@ -83,6 +88,245 @@ impl PauseTracker {
     }
 }
 
+/// NetworkManager's NMConnectivityState values.
+const NM_CONNECTIVITY_NONE: u32 = 1;
+const NM_CONNECTIVITY_PORTAL: u32 = 2;
+const NM_CONNECTIVITY_LIMITED: u32 = 3;
+
+/// One probe episode per activation at most this often: a network that flips
+/// between LIMITED and FULL cannot make the daemon query every few minutes.
+const REACH_COOLDOWN: Duration = Duration::from_secs(600);
+
+/// A reading of NetworkManager's connectivity: the global value, the primary
+/// connection's device values (Ip4, Ip6) when there is one, the D-Bus path of
+/// the primary active connection (a new one for every connection made), and
+/// whether NetworkManager's own connectivity check is running at all.
+#[derive(Debug, Clone, PartialEq)]
+struct NmReading {
+    global: u32,
+    primary: Option<(u32, u32)>,
+    activation: Option<String>,
+    checks_on: bool,
+}
+
+/// What a reading means for the reachability check.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Conn {
+    /// Not known (NetworkManager gave no clear answer): changes nothing.
+    Unknown,
+    /// No connection at all.
+    Down,
+    /// LIMITED or PORTAL, or, with NetworkManager's connectivity check switched
+    /// off (it then never reports LIMITED), a connection of unknown quality.
+    Limited,
+    /// Internet access confirmed, on the global value or on the primary device
+    /// over IPv4 or IPv6.
+    Full,
+}
+
+fn classify_connectivity(r: Option<&NmReading>) -> Conn {
+    let Some(r) = r else { return Conn::Unknown };
+    let device_full = r.primary.is_some_and(|(a, b)| a == NM_CONNECTIVITY_FULL || b == NM_CONNECTIVITY_FULL);
+    if r.global == NM_CONNECTIVITY_FULL || device_full { return Conn::Full; }
+    match r.global {
+        NM_CONNECTIVITY_NONE => Conn::Down,
+        NM_CONNECTIVITY_PORTAL | NM_CONNECTIVITY_LIMITED => Conn::Limited,
+        _ if !r.checks_on && r.activation.is_some() => Conn::Limited,
+        _ => Conn::Unknown,
+    }
+}
+
+/// What a failed reachability check found.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Reach {
+    /// The network is up but lookups to the encrypted DNS server fail.
+    ServerUnreachable,
+    /// The server can't be connected to either: no internet here, a sign-in
+    /// page first, or a network that blocks it.
+    Offline,
+}
+
+impl From<Reach> for DnsStatus {
+    fn from(r: Reach) -> Self {
+        match r {
+            Reach::ServerUnreachable => DnsStatus::ServerUnreachable,
+            Reach::Offline => DnsStatus::Offline,
+        }
+    }
+}
+
+/// Decides when to check that encrypted DNS still works. One check per
+/// "episode": from the moment connectivity becomes LIMITED or PORTAL until it
+/// is FULL or NONE again, the connection changes, or encrypted DNS is not what
+/// is being reported. LIMITED turning into PORTAL is the same episode. Nothing
+/// is probed in between, and a new episode on the same connection waits for the
+/// cooldown, so a flapping network costs at most one lookup per ten minutes.
+///
+/// Every start and every end bumps `epoch`; a check carries the epoch it began
+/// in and its answer is dropped when the epoch moved on.
+#[derive(Default)]
+struct ReachTracker {
+    /// A wait for the reading to settle is running (set by `observe`).
+    pending: bool,
+    pending_at: Option<Instant>,
+    /// The check of the current episode has been allowed.
+    episode: bool,
+    epoch: u64,
+    result: Option<Reach>,
+    /// The primary active connection everything above belongs to.
+    activation: Option<String>,
+    /// When the last check started on this connection.
+    last_probe: Option<Instant>,
+}
+
+impl ReachTracker {
+    fn clear(&mut self) {
+        if self.pending || self.episode || self.result.is_some() { self.epoch += 1; }
+        self.pending = false;
+        self.episode = false;
+        self.result = None;
+    }
+
+    /// Encrypted DNS is not what is being reported (paused for a sign-in page,
+    /// allowed unencrypted, not set up): nothing to check, nothing to keep.
+    fn deactivate(&mut self) {
+        // After a failed check, the first limited reading once the pause or
+        // exception is lifted probes at once instead of waiting out the cooldown.
+        if self.result.is_some() {
+            self.last_probe = None;
+        }
+        self.clear();
+    }
+
+    /// True when connectivity has just entered LIMITED or PORTAL and the caller
+    /// should wait for it to settle (see `settled`). False while that wait is
+    /// already running, once the episode's check was allowed, and during the
+    /// cooldown. Another primary connection starts everything over.
+    fn observe(&mut self, conn: Conn, activation: Option<&str>, now: Instant) -> bool {
+        if self.activation.as_deref() != activation {
+            self.clear();
+            self.last_probe = None;
+            self.activation = activation.map(String::from);
+        }
+        match conn {
+            Conn::Unknown => false,
+            Conn::Down | Conn::Full => { self.clear(); false }
+            Conn::Limited => {
+                if self.pending || self.episode { return false; }
+                if self.last_probe.is_some_and(|t| now.saturating_duration_since(t) < REACH_COOLDOWN) {
+                    return false;
+                }
+                self.pending = true;
+                self.pending_at = Some(now);
+                true
+            }
+        }
+    }
+
+    /// The reading after the settle wait. True when the one check of this
+    /// episode should run now; false when it was cancelled or is out of date.
+    fn settled(&mut self, epoch: u64, conn: Conn, activation: Option<&str>) -> bool {
+        if epoch != self.epoch || !self.pending { return false; }
+        if self.activation.as_deref() != activation {
+            self.pending = false;
+            return false;
+        }
+        match conn {
+            Conn::Limited => {
+                self.pending = false;
+                self.episode = true;
+                self.last_probe = self.pending_at;
+                true
+            }
+            Conn::Unknown => { self.pending = false; false }
+            Conn::Down | Conn::Full => { self.clear(); false }
+        }
+    }
+
+    fn epoch(&self) -> u64 { self.epoch }
+
+    /// Stores a check's outcome unless the episode ended while it ran.
+    fn record(&mut self, epoch: u64, result: Option<Reach>) -> bool {
+        if epoch != self.epoch || !self.episode { return false; }
+        self.result = result;
+        true
+    }
+
+    fn result(&self) -> Option<Reach> { self.result }
+}
+
+/// The two checks of an episode. A trait so tests can count them.
+#[async_trait::async_trait]
+trait ReachProbe: Send + Sync {
+    /// One A lookup through the system resolver, no cache. True when it answers.
+    async fn lookup(&self, host: &str) -> bool;
+    /// A TCP connect to the DoT server's port 443. Nothing is sent.
+    async fn connect(&self, ip: IpAddr) -> bool;
+}
+
+struct SystemReach;
+
+#[async_trait::async_trait]
+impl ReachProbe for SystemReach {
+    async fn lookup(&self, host: &str) -> bool {
+        tracing::info!("encrypted DNS reachability check: one lookup of {host}");
+        crate::command::run_within(
+            "resolvectl",
+            &["query", "--cache=no", "--legend=no", "-t", "A", host],
+            Duration::from_secs(6),
+        ).await.is_ok()
+    }
+
+    async fn connect(&self, ip: IpAddr) -> bool {
+        tracing::info!("encrypted DNS reachability check: one connection to {ip} port 443");
+        matches!(
+            tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect((ip, 443))).await,
+            Ok(Ok(_))
+        )
+    }
+}
+
+/// The host of NetworkManager's ConnectivityCheckUri, only when it is a name a
+/// lookup can test (not an address, and plain enough to hand to resolvectl).
+fn check_host(uri: &str) -> Option<String> {
+    let rest = uri.trim().split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let hostport = authority.rsplit('@').next()?;
+    let host = if hostport.starts_with('[') { return None } else { hostport.split(':').next()? };
+    let ok = !host.is_empty()
+        && host.len() <= 253
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && !host.starts_with(['-', '.'])
+        && host.parse::<IpAddr>().is_err()
+        && host.chars().any(|c| c.is_ascii_alphabetic());
+    ok.then(|| host.to_ascii_lowercase())
+}
+
+/// The check of one episode: wait for the reading to settle, then one lookup,
+/// and only if that fails one TCP connect. None: nothing was checked. Some(None):
+/// the lookup worked. Some(Some(r)): what the failure means. The caller stores
+/// the outcome.
+async fn reach_episode(
+    tracker: &Mutex<ReachTracker>,
+    epoch: u64,
+    nm: &dyn NmProbe,
+    prober: &dyn ReachProbe,
+    server: &str,
+    settle: Duration,
+) -> Option<Option<Reach>> {
+    tokio::time::sleep(settle).await;
+    let reading = nm.connectivity().await;
+    let conn = classify_connectivity(reading.as_ref());
+    let activation = reading.and_then(|r| r.activation);
+    let go = tracker.lock().unwrap_or_else(|p| p.into_inner()).settled(epoch, conn, activation.as_deref());
+    if !go { return None; }
+    let host = nm.check_uri().await.as_deref().and_then(check_host)?;
+    if prober.lookup(&host).await { return Some(None); }
+    // Not an address: a connect would need a lookup, which is what failed.
+    let ip = server.trim().parse::<IpAddr>().ok()?;
+    Some(Some(if prober.connect(ip).await { Reach::ServerUnreachable } else { Reach::Offline }))
+}
+
 /// NetworkManager's NMConnectivityState FULL.
 const NM_CONNECTIVITY_FULL: u32 = 4;
 
@@ -97,6 +341,10 @@ trait NmProbe: Send + Sync {
     /// overall value: a working ethernet link must not lift the pause on Wi-Fi
     /// that is still waiting for its sign-in.
     async fn device_connectivity(&self, iface: &str) -> Option<(u32, u32)>;
+    /// The Manager's Connectivity and the primary connection's device values.
+    async fn connectivity(&self) -> Option<NmReading>;
+    /// The Manager's ConnectivityCheckUri.
+    async fn check_uri(&self) -> Option<String>;
 }
 
 struct DbusProbe;
@@ -131,6 +379,36 @@ impl NmProbe for DbusProbe {
             Some((ip4, ip6))
         }).await.ok().flatten()
     }
+
+    async fn connectivity(&self) -> Option<NmReading> {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let conn = zbus::Connection::system().await.ok()?;
+            let mgr = zbus::Proxy::new(&conn, NM_DEST, "/org/freedesktop/NetworkManager", NM_DEST).await.ok()?;
+            let global = mgr.get_property::<u32>("Connectivity").await.ok()?;
+            // NetworkManager's own check can be unavailable or switched off; it
+            // then never reports LIMITED. An unreadable property counts as on.
+            let available = mgr.get_property::<bool>("ConnectivityCheckAvailable").await.unwrap_or(true);
+            let enabled = mgr.get_property::<bool>("ConnectivityCheckEnabled").await.unwrap_or(true);
+            let active: zbus::zvariant::OwnedObjectPath = mgr.get_property("PrimaryConnection").await.ok()?;
+            let activation = (active.as_str() != "/").then(|| active.as_str().to_string());
+            let primary = async {
+                let activation = activation.as_deref()?;
+                let ac = zbus::Proxy::new(&conn, NM_DEST, activation, "org.freedesktop.NetworkManager.Connection.Active").await.ok()?;
+                let devices: Vec<zbus::zvariant::OwnedObjectPath> = ac.get_property("Devices").await.ok()?;
+                let dev = zbus::Proxy::new(&conn, NM_DEST, devices.first()?.as_str(), "org.freedesktop.NetworkManager.Device").await.ok()?;
+                Some((dev.get_property::<u32>("Ip4Connectivity").await.ok()?, dev.get_property::<u32>("Ip6Connectivity").await.ok()?))
+            }.await;
+            Some(NmReading { global, primary, activation, checks_on: available && enabled })
+        }).await.ok().flatten()
+    }
+
+    async fn check_uri(&self) -> Option<String> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let conn = zbus::Connection::system().await.ok()?;
+            let mgr = zbus::Proxy::new(&conn, NM_DEST, "/org/freedesktop/NetworkManager", NM_DEST).await.ok()?;
+            mgr.get_property::<String>("ConnectivityCheckUri").await.ok()
+        }).await.ok().flatten()
+    }
 }
 
 /// A connection name as written to the event log. The name is chosen outside
@@ -151,13 +429,67 @@ impl DnsEnforcer {
     }
 
     fn with_log_and_probe(cfg: &Config, log: EventLog, probe: Arc<dyn NmProbe>) -> Self {
+        Self::with_probes(cfg, log, probe, Arc::new(SystemReach), Duration::from_secs(5))
+    }
+
+    fn with_probes(cfg: &Config, log: EventLog, probe: Arc<dyn NmProbe>, prober: Arc<dyn ReachProbe>, settle: Duration) -> Self {
         Self {
             server: cfg.dns.server.clone(),
             tls_name: cfg.dns.tls_name.clone(),
             log,
             pauses: Mutex::new(PauseTracker::default()),
             probe,
+            reach: Arc::new(Mutex::new(ReachTracker::default())),
+            prober,
+            settle,
         }
+    }
+
+    /// Reports whether encrypted DNS is reachable on this network. Only while
+    /// the status is Encrypted, and only when connectivity has just become
+    /// LIMITED or PORTAL (or, with NetworkManager's own check off, on a new
+    /// connection): then one check runs in the background (it waits `settle`
+    /// first, so a brief LIMITED never probes), and the answer is written to the
+    /// state when it arrives, because a reconcile has 15 seconds per control.
+    /// Returns the stored answer for this episode, if any.
+    async fn reach_check(&self, state: &SharedState, encrypted: bool, now: Instant)
+        -> (Option<Reach>, Option<tokio::task::JoinHandle<()>>)
+    {
+        let (start, epoch, result) = if encrypted {
+            let reading = self.probe.connectivity().await;
+            let conn = classify_connectivity(reading.as_ref());
+            // No reading at all (NetworkManager did not answer): change nothing.
+            let Some(reading) = reading else {
+                return (self.reach.lock().unwrap_or_else(|p| p.into_inner()).result(), None);
+            };
+            let mut t = self.reach.lock().unwrap_or_else(|p| p.into_inner());
+            let start = t.observe(conn, reading.activation.as_deref(), now);
+            (start, t.epoch(), t.result())
+        } else {
+            let mut t = self.reach.lock().unwrap_or_else(|p| p.into_inner());
+            t.deactivate();
+            (false, t.epoch(), None)
+        };
+        if !start { return (result, None); }
+        let (tracker, nm, prober, server, settle, state) = (
+            self.reach.clone(), self.probe.clone(), self.prober.clone(),
+            self.server.clone(), self.settle, state.clone(),
+        );
+        let handle = tokio::spawn(async move {
+            let Some(outcome) = reach_episode(&tracker, epoch, nm.as_ref(), prober.as_ref(), &server, settle).await
+                else { return };
+            // The state first, then the tracker: the answer is stored and shown
+            // only if the episode it belongs to is still the current one.
+            let mut st = state.write().await;
+            let stored = tracker.lock().unwrap_or_else(|p| p.into_inner()).record(epoch, outcome);
+            if let (true, Some(found)) = (stored, outcome) {
+                if st.dns_status.is_encrypted() {
+                    st.dns_status = found.into();
+                    st.privacy_score = crate::score::compute(&st);
+                }
+            }
+        });
+        (result, Some(handle))
     }
 
     /// Logs pauses that started or ended since the last check.
@@ -258,7 +590,15 @@ impl AsyncEnforcer for DnsEnforcer {
         if status == DnsStatus::PausedForSignIn {
             self.lift_pause_when_online("nmcli", &paused_links).await;
         }
-        state.write().await.dns_status = status;
+        let _ = self.reach_check(state, status.is_encrypted(), Instant::now()).await;
+        // The state first, then the tracker (the same order as the background
+        // check), so a result stored meanwhile is not overwritten by an older one.
+        let mut st = state.write().await;
+        let found = self.reach.lock().unwrap_or_else(|p| p.into_inner()).result();
+        st.dns_status = match (status, found) {
+            (DnsStatus::Encrypted, Some(r)) => r.into(),
+            (other, _) => other,
+        };
     }
 }
 
@@ -317,6 +657,8 @@ async fn user_exception_connections(nmcli: &str, resolvectl: &str) -> Option<BTr
     impl NmProbe for NoProbe {
         async fn applied_dns_over_tls(&self, _: &str) -> Option<i32> { None }
         async fn device_connectivity(&self, _: &str) -> Option<(u32, u32)> { None }
+        async fn connectivity(&self) -> Option<NmReading> { None }
+        async fn check_uri(&self) -> Option<String> { None }
     }
     let links = classify_plaintext_links(nmcli, &NoProbe, resolvectl).await?;
     links.paused.is_empty().then_some(links.excepted)
@@ -499,6 +841,7 @@ mod tests {
     // ---- pause for a sign-in page ----
 
     struct FakeProbe { applied: Vec<(&'static str, i32)>, device: Mutex<Vec<(&'static str, (u32, u32))>> }
+
     #[async_trait::async_trait]
     impl NmProbe for FakeProbe {
         async fn applied_dns_over_tls(&self, iface: &str) -> Option<i32> {
@@ -507,6 +850,8 @@ mod tests {
         async fn device_connectivity(&self, iface: &str) -> Option<(u32, u32)> {
             self.device.lock().unwrap().iter().find(|(d, _)| *d == iface).map(|(_, v)| *v)
         }
+        async fn connectivity(&self) -> Option<NmReading> { None }
+        async fn check_uri(&self) -> Option<String> { None }
     }
 
     #[tokio::test]
@@ -629,5 +974,382 @@ mod tests {
         assert_eq!(events.len(), 1, "{events:?}");
         assert!(events[0].starts_with("dns|paused-restored|") && events[0].contains("\"Cafe\""));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- is encrypted DNS reachable on this network ----
+
+    fn rd(global: u32, primary: Option<(u32, u32)>, act: &str) -> Option<NmReading> {
+        Some(NmReading { global, primary, activation: Some(act.to_string()), checks_on: true })
+    }
+    const A1: &str = "/org/freedesktop/NetworkManager/ActiveConnection/1";
+    const A2: &str = "/org/freedesktop/NetworkManager/ActiveConnection/2";
+    fn lim() -> Option<NmReading> { rd(3, Some((3, 3)), A1) }
+    fn por() -> Option<NmReading> { rd(2, Some((2, 0)), A1) }
+    fn full() -> Option<NmReading> { rd(4, Some((4, 4)), A1) }
+    fn none() -> Option<NmReading> { Some(NmReading { global: 1, primary: None, activation: None, checks_on: true }) }
+    fn unchecked(act: &str) -> Option<NmReading> {
+        Some(NmReading { global: 0, primary: Some((0, 0)), activation: Some(act.to_string()), checks_on: false })
+    }
+    fn at(minutes: u64) -> Instant {
+        static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        *BASE.get_or_init(Instant::now) + Duration::from_secs(60 * minutes)
+    }
+    fn class(r: Option<NmReading>) -> Conn { classify_connectivity(r.as_ref()) }
+
+    #[test]
+    fn connectivity_readings_become_one_answer() {
+        assert_eq!(class(lim()), Conn::Limited);
+        assert_eq!(class(por()), Conn::Limited);
+        assert_eq!(class(full()), Conn::Full);
+        assert_eq!(class(none()), Conn::Down);
+        assert_eq!(class(None), Conn::Unknown);
+        assert_eq!(class(rd(0, None, A1)), Conn::Unknown, "checks on, nothing known yet");
+        // FULL on the primary device over IPv6 alone is internet access.
+        assert_eq!(class(rd(3, Some((3, 4)), A1)), Conn::Full);
+        assert_eq!(class(rd(3, Some((2, 0)), A1)), Conn::Limited);
+        // NetworkManager's own check is off: it never says LIMITED, so a
+        // connection counts as one to look at. No connection, nothing to look at.
+        assert_eq!(class(unchecked(A1)), Conn::Limited);
+        assert_eq!(class(Some(NmReading { global: 0, primary: None, activation: None, checks_on: false })), Conn::Unknown);
+        assert_eq!(class(Some(NmReading { global: 1, primary: None, activation: None, checks_on: false })), Conn::Down);
+    }
+
+    #[test]
+    fn the_tracker_starts_one_check_per_episode() {
+        let mut t = ReachTracker::default();
+        assert!(t.observe(Conn::Limited, Some(A1), at(0)));
+        // The wait is running: a second reconcile does not start another.
+        assert!(!t.observe(Conn::Limited, Some(A1), at(0)));
+        assert!(t.settled(t.epoch(), Conn::Limited, Some(A1)));
+        // Every later reading in the same episode starts nothing, LIMITED or PORTAL.
+        for m in 1..100 { assert!(!t.observe(Conn::Limited, Some(A1), at(m))); }
+        assert!(!t.settled(t.epoch(), Conn::Limited, Some(A1)), "a second check is never allowed");
+        // An unknown reading changes nothing.
+        assert!(!t.observe(Conn::Unknown, Some(A1), at(100)));
+        assert!(!t.observe(Conn::Limited, Some(A1), at(101)));
+    }
+
+    #[test]
+    fn full_within_the_wait_cancels_the_check() {
+        for end in [Conn::Full, Conn::Down, Conn::Unknown] {
+            let mut t = ReachTracker::default();
+            assert!(t.observe(Conn::Limited, Some(A1), at(0)));
+            assert!(!t.settled(t.epoch(), end, Some(A1)), "{end:?}");
+            assert_eq!(t.result(), None);
+        }
+        // Cancelled: LIMITED again is a new episode and may check at once, since
+        // no check ran and the cooldown was not used.
+        let mut t = ReachTracker::default();
+        assert!(t.observe(Conn::Limited, Some(A1), at(0)));
+        assert!(!t.settled(t.epoch(), Conn::Full, Some(A1)));
+        assert!(t.observe(Conn::Limited, Some(A1), at(1)));
+        assert!(t.settled(t.epoch(), Conn::Limited, Some(A1)));
+    }
+
+    #[test]
+    fn full_or_none_clears_the_answer_without_a_check() {
+        for end in [Conn::Full, Conn::Down] {
+            let mut t = ReachTracker::default();
+            assert!(t.observe(Conn::Limited, Some(A1), at(0)) && t.settled(t.epoch(), Conn::Limited, Some(A1)));
+            let epoch = t.epoch();
+            assert!(t.record(epoch, Some(Reach::ServerUnreachable)));
+            assert_eq!(t.result(), Some(Reach::ServerUnreachable));
+            assert!(!t.observe(end, Some(A1), at(1)));
+            assert_eq!(t.result(), None);
+            assert!(!t.record(epoch, Some(Reach::Offline)), "a late answer from the old episode is dropped");
+            assert_eq!(t.result(), None);
+        }
+    }
+
+    #[test]
+    fn a_pause_ends_the_episode_and_a_late_check_cannot_bring_it_back() {
+        let mut t = ReachTracker::default();
+        assert!(t.observe(Conn::Limited, Some(A1), at(0)));
+        let old = t.epoch();
+        // Paused for a sign-in page while the wait is running.
+        t.deactivate();
+        assert!(!t.settled(old, Conn::Limited, Some(A1)), "the wait belonged to the old episode");
+        // The pause is lifted, still LIMITED: a new wait starts, with a new epoch.
+        assert!(t.observe(Conn::Limited, Some(A1), at(1)));
+        assert_ne!(t.epoch(), old);
+        assert!(!t.settled(old, Conn::Limited, Some(A1)), "the old wait cannot settle the new one");
+        assert!(t.settled(t.epoch(), Conn::Limited, Some(A1)));
+        // The same after the check was allowed: a stale answer is refused.
+        let epoch = t.epoch();
+        t.deactivate();
+        assert!(!t.record(epoch, Some(Reach::ServerUnreachable)));
+        assert_eq!(t.result(), None);
+        // And an answer is not kept over a pause.
+        assert!(t.observe(Conn::Limited, Some(A1), at(20)) && t.settled(t.epoch(), Conn::Limited, Some(A1)));
+        assert!(t.record(t.epoch(), Some(Reach::Offline)));
+        t.deactivate();
+        assert_eq!(t.result(), None);
+    }
+
+    #[test]
+    fn another_connection_starts_over() {
+        let mut t = ReachTracker::default();
+        assert!(t.observe(Conn::Limited, Some(A1), at(0)) && t.settled(t.epoch(), Conn::Limited, Some(A1)));
+        assert!(t.record(t.epoch(), Some(Reach::ServerUnreachable)));
+        // Same moment, another network: the old answer is gone, the cooldown is
+        // not carried over, and the new connection gets its own check.
+        assert!(t.observe(Conn::Limited, Some(A2), at(1)));
+        assert_eq!(t.result(), None);
+        assert!(t.settled(t.epoch(), Conn::Limited, Some(A2)));
+        // A wait that finishes after the connection changed is dropped.
+        let mut t = ReachTracker::default();
+        assert!(t.observe(Conn::Limited, Some(A1), at(0)));
+        assert!(!t.settled(t.epoch(), Conn::Limited, Some(A2)));
+        assert!(t.observe(Conn::Limited, Some(A1), at(1)), "and a new wait may start");
+    }
+
+    #[test]
+    fn a_new_episode_on_the_same_connection_waits_ten_minutes() {
+        let mut t = ReachTracker::default();
+        assert!(t.observe(Conn::Limited, Some(A1), at(0)) && t.settled(t.epoch(), Conn::Limited, Some(A1)));
+        assert!(!t.observe(Conn::Full, Some(A1), at(5)));
+        assert!(!t.observe(Conn::Limited, Some(A1), at(6)), "inside the cooldown");
+        assert!(!t.observe(Conn::Limited, Some(A1), at(9)));
+        assert!(t.observe(Conn::Limited, Some(A1), at(10)), "ten minutes after the last check");
+    }
+
+    #[test]
+    fn with_the_connectivity_check_off_each_connection_is_checked_once() {
+        let mut t = ReachTracker::default();
+        let c = class(unchecked(A1));
+        assert!(t.observe(c, Some(A1), at(0)) && t.settled(t.epoch(), c, Some(A1)));
+        for m in 1..60 { assert!(!t.observe(c, Some(A1), at(m))); }
+        let c = class(unchecked(A2));
+        assert!(t.observe(c, Some(A2), at(60)), "a new connection is a new check");
+    }
+
+    struct FakeNm { readings: Mutex<std::collections::VecDeque<Option<NmReading>>>, uri: Option<String> }
+    impl FakeNm {
+        fn new(readings: &[Option<NmReading>], uri: Option<&str>) -> Arc<Self> {
+            Arc::new(Self { readings: Mutex::new(readings.iter().cloned().collect()), uri: uri.map(String::from) })
+        }
+        fn set(&self, r: Option<NmReading>) { *self.readings.lock().unwrap() = [r].into(); }
+    }
+    #[async_trait::async_trait]
+    impl NmProbe for FakeNm {
+        async fn applied_dns_over_tls(&self, _: &str) -> Option<i32> { None }
+        async fn device_connectivity(&self, _: &str) -> Option<(u32, u32)> { None }
+        async fn connectivity(&self) -> Option<NmReading> {
+            let mut q = self.readings.lock().unwrap();
+            if q.len() > 1 { q.pop_front().unwrap() } else { q.front().cloned().flatten() }
+        }
+        async fn check_uri(&self) -> Option<String> { self.uri.clone() }
+    }
+
+    #[derive(Default)]
+    struct CountingReach { lookup_ok: bool, connect_ok: bool, lookups: std::sync::atomic::AtomicUsize,
+                           connects: std::sync::atomic::AtomicUsize, hosts: Mutex<Vec<String>>, ips: Mutex<Vec<IpAddr>>,
+                           gate: Option<tokio::sync::Semaphore> }
+    impl CountingReach {
+        fn new(lookup_ok: bool, connect_ok: bool) -> Arc<Self> { Arc::new(Self { lookup_ok, connect_ok, ..Default::default() }) }
+        fn gated(lookup_ok: bool, connect_ok: bool) -> Arc<Self> {
+            Arc::new(Self { lookup_ok, connect_ok, gate: Some(tokio::sync::Semaphore::new(0)), ..Default::default() })
+        }
+        fn counts(&self) -> (usize, usize) {
+            use std::sync::atomic::Ordering::SeqCst;
+            (self.lookups.load(SeqCst), self.connects.load(SeqCst))
+        }
+    }
+    #[async_trait::async_trait]
+    impl ReachProbe for CountingReach {
+        async fn lookup(&self, host: &str) -> bool {
+            self.lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.hosts.lock().unwrap().push(host.to_string());
+            if let Some(g) = &self.gate { g.acquire().await.unwrap().forget(); }
+            self.lookup_ok
+        }
+        async fn connect(&self, ip: IpAddr) -> bool {
+            self.connects.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.ips.lock().unwrap().push(ip);
+            self.connect_ok
+        }
+    }
+
+    const URI: &str = "http://fedoraproject.org/static/hotspot.txt";
+
+    fn enforcer(nm: &Arc<FakeNm>, reach: &Arc<CountingReach>) -> DnsEnforcer {
+        DnsEnforcer::with_probes(&Config::default(), Arc::new(|_, _, _| {}), nm.clone(), reach.clone(), Duration::ZERO)
+    }
+
+    async fn poll(e: &DnsEnforcer, state: &SharedState, encrypted: bool, now: Instant) -> Option<Reach> {
+        let (found, task) = e.reach_check(state, encrypted, now).await;
+        if let Some(t) = task { t.await.unwrap(); }
+        found
+    }
+
+    fn shared(status: DnsStatus) -> SharedState {
+        let s = SharedState::default();
+        s.try_write().unwrap().dns_status = status;
+        s
+    }
+
+    #[tokio::test]
+    async fn the_three_outcomes_of_an_episode() {
+        // Lookup works: nothing changes, and no connect is tried.
+        let (nm, reach) = (FakeNm::new(&[lim()], Some(URI)), CountingReach::new(true, false));
+        let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
+        assert_eq!(poll(&e, &st, true, at(0)).await, None);
+        assert_eq!(reach.counts(), (1, 0));
+        assert_eq!(st.read().await.dns_status, DnsStatus::Encrypted);
+        assert_eq!(reach.hosts.lock().unwrap()[0], "fedoraproject.org", "the host comes from NetworkManager's URI");
+
+        // Lookup fails, the server accepts a connection: the server is blocked.
+        let (nm, reach) = (FakeNm::new(&[lim()], Some(URI)), CountingReach::new(false, true));
+        let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
+        poll(&e, &st, true, at(0)).await;
+        assert_eq!(reach.counts(), (1, 1));
+        assert_eq!(reach.ips.lock().unwrap()[0], "9.9.9.9".parse::<IpAddr>().unwrap());
+        assert_eq!(st.read().await.dns_status, DnsStatus::ServerUnreachable);
+        // The next reconcile reports the same answer without checking again.
+        assert_eq!(poll(&e, &st, true, at(1)).await, Some(Reach::ServerUnreachable));
+        assert_eq!(reach.counts(), (1, 1));
+
+        // Lookup fails and so does the connect: Offline.
+        let (nm, reach) = (FakeNm::new(&[por()], Some(URI)), CountingReach::new(false, false));
+        let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
+        poll(&e, &st, true, at(0)).await;
+        assert_eq!(reach.counts(), (1, 1));
+        assert_eq!(st.read().await.dns_status, DnsStatus::Offline);
+    }
+
+    #[tokio::test]
+    async fn a_check_that_finishes_after_a_pause_is_dropped() {
+        let (nm, reach) = (FakeNm::new(&[lim()], Some(URI)), CountingReach::gated(false, true));
+        let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
+        let (_, task) = e.reach_check(&st, true, at(0)).await;
+        // Let the check reach its lookup, then pause DNS for a sign-in page.
+        while reach.counts().0 == 0 { tokio::task::yield_now().await; }
+        let (_, none) = e.reach_check(&st, false, at(0)).await;
+        assert!(none.is_none());
+        reach.gate.as_ref().unwrap().add_permits(1);
+        task.unwrap().await.unwrap();
+        // The status the pause left is untouched, and nothing is kept.
+        assert_eq!(st.read().await.dns_status, DnsStatus::Encrypted);
+        assert_eq!(e.reach.lock().unwrap().result(), None);
+        // The pause ends while still LIMITED: no stale answer, and no new query
+        // inside the cooldown.
+        assert_eq!(poll(&e, &st, true, at(1)).await, None);
+        assert_eq!(reach.counts().0, 1);
+        assert_eq!(st.read().await.dns_status, DnsStatus::Encrypted);
+        // After the cooldown a fresh check runs and answers.
+        reach.gate.as_ref().unwrap().add_permits(1);
+        poll(&e, &st, true, at(10)).await;
+        assert_eq!(reach.counts().0, 2);
+        assert_eq!(st.read().await.dns_status, DnsStatus::ServerUnreachable);
+    }
+
+    #[tokio::test]
+    async fn two_reconciles_at_once_start_one_wait() {
+        let (nm, reach) = (FakeNm::new(&[lim()], Some(URI)), CountingReach::new(false, false));
+        let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
+        let (_, first) = e.reach_check(&st, true, at(0)).await;
+        let (_, second) = e.reach_check(&st, true, at(0)).await;
+        assert!(first.is_some() && second.is_none());
+        first.unwrap().await.unwrap();
+        assert_eq!(reach.counts(), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn full_arriving_during_the_wait_means_no_query_at_all() {
+        let (nm, reach) = (FakeNm::new(&[lim(), full()], Some(URI)), CountingReach::new(false, false));
+        let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
+        poll(&e, &st, true, at(0)).await;
+        assert_eq!(reach.counts(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn paused_forced_and_down_networks_are_never_probed() {
+        for (readings, encrypted) in [(lim(), false), (por(), false), (none(), true), (full(), true)] {
+            let (nm, reach) = (FakeNm::new(std::slice::from_ref(&readings), Some(URI)), CountingReach::new(false, false));
+            let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
+            for m in 0..3 { poll(&e, &st, encrypted, at(m)).await; }
+            assert_eq!(reach.counts(), (0, 0), "{readings:?} encrypted={encrypted}");
+        }
+        // A reading that could not be taken changes nothing.
+        let (nm, reach) = (FakeNm::new(&[None], Some(URI)), CountingReach::new(false, false));
+        let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
+        poll(&e, &st, true, at(0)).await;
+        assert_eq!(reach.counts(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn no_check_address_or_unusable_server_means_no_query_and_no_answer() {
+        for uri in [None, Some(""), Some("http://203.0.113.9/hotspot"), Some("http://[::1]/x")] {
+            let (nm, reach) = (FakeNm::new(&[lim()], uri), CountingReach::new(false, false));
+            let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
+            assert_eq!(poll(&e, &st, true, at(0)).await, None);
+            assert_eq!(poll(&e, &st, true, at(1)).await, None);
+            assert_eq!(reach.counts(), (0, 0), "{uri:?}");
+        }
+        // A server that is a name, not an address: a connect would need DNS.
+        let (nm, reach) = (FakeNm::new(&[lim()], Some(URI)), CountingReach::new(false, true));
+        let mut cfg = Config::default();
+        cfg.dns.server = "dns.example".into();
+        let e = DnsEnforcer::with_probes(&cfg, Arc::new(|_, _, _| {}), nm, reach.clone(), Duration::ZERO);
+        let st = shared(DnsStatus::Encrypted);
+        assert_eq!(poll(&e, &st, true, at(0)).await, None);
+        assert_eq!(reach.counts(), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn the_connectivity_check_being_off_still_gives_one_check_per_connection() {
+        let (nm, reach) = (FakeNm::new(&[unchecked(A1)], Some(URI)), CountingReach::new(false, true));
+        let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
+        for m in 0..30 { poll(&e, &st, true, at(m)).await; }
+        assert_eq!(reach.counts(), (1, 1));
+        assert_eq!(st.read().await.dns_status, DnsStatus::ServerUnreachable);
+        nm.set(unchecked(A2));
+        poll(&e, &st, true, at(30)).await;
+        assert_eq!(reach.counts(), (2, 2), "another connection, another check");
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_stays_limited_costs_one_dns_query_per_hour() {
+        let (nm, reach) = (FakeNm::new(&[lim()], Some(URI)), CountingReach::new(false, true));
+        let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
+        for m in 0..60 {
+            nm.set(if m % 2 == 0 { lim() } else { por() });
+            let found = poll(&e, &st, true, at(m)).await;
+            if m > 0 { assert_eq!(found, Some(Reach::ServerUnreachable), "minute {m}"); }
+            poll(&e, &st, true, at(m)).await; // a second update_state in the same reconcile
+        }
+        assert_eq!(reach.counts(), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_network_flipping_every_five_minutes_stays_inside_the_hourly_cap() {
+        let (nm, reach) = (FakeNm::new(&[lim()], Some(URI)), CountingReach::new(false, true));
+        let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
+        for m in 0..60 {
+            nm.set(if (m / 5) % 2 == 0 { lim() } else { full() });
+            poll(&e, &st, true, at(m)).await;
+        }
+        let (lookups, connects) = reach.counts();
+        assert!(lookups <= 6 && connects <= 6, "{lookups} lookups, {connects} connects");
+        assert_eq!(lookups, 6, "one every ten minutes");
+        // The same network flipping every minute is held to the same cap.
+        let (nm, reach) = (FakeNm::new(&[lim()], Some(URI)), CountingReach::new(false, true));
+        let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
+        for m in 0..60 {
+            nm.set(if m % 2 == 0 { lim() } else { full() });
+            poll(&e, &st, true, at(m)).await;
+        }
+        assert!(reach.counts().0 <= 6, "{:?}", reach.counts());
+    }
+
+    #[test]
+    fn the_check_host_is_read_from_the_uri_and_only_a_plain_name_is_used() {
+        assert_eq!(check_host(URI).as_deref(), Some("fedoraproject.org"));
+        assert_eq!(check_host("https://Example.COM:8443/a?b#c").as_deref(), Some("example.com"));
+        assert_eq!(check_host("http://user@host.example/x").as_deref(), Some("host.example"));
+        for bad in ["", "fedoraproject.org", "http:///x", "http://203.0.113.9/x", "http://[2001:db8::1]/x",
+                    "http://-oops.example/", "http://a b.example/", "http://.example/", "http://exa_mple.org/"] {
+            assert_eq!(check_host(bad), None, "{bad}");
+        }
     }
 }

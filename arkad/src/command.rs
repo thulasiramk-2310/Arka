@@ -16,6 +16,11 @@ pub async fn run_patient(program: &str, args: &[&str]) -> Result<Output, ArkadEr
     run_with_timeout(program, args, Duration::from_secs(12)).await
 }
 
+/// Like `run`, with the caller's own limit.
+pub async fn run_within(program: &str, args: &[&str], limit: Duration) -> Result<Output, ArkadError> {
+    run_with_timeout(program, args, limit).await
+}
+
 async fn run_with_timeout(program: &str, args: &[&str], limit: Duration) -> Result<Output, ArkadError> {
     let output = tokio::time::timeout(
         limit,

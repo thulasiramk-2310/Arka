@@ -15,7 +15,8 @@ mod privacy;
 
 use arka_shell_common::DnsStatus;
 use privacy::{
-    browser_active, check_is_fresh, dns_active, dns_paused, dns_user_off, drifts_since, level, parse_log, pause_args,
+    browser_active, check_is_fresh, dns_active, dns_offline, dns_paused, dns_unreachable, dns_user_off,
+    drifts_since, level, parse_log, pause_args, DNS_OFFLINE_TEXT, DNS_UNREACHABLE_TEXT,
     device_is_full, portal_action, portal_offer, reapply_args, sign_in_uri, Enforcement, Event, Level, Notification, Notifier,
     PortalAction, ACTION_PAUSE,
 };
@@ -63,6 +64,12 @@ impl ArkaTray {
         }
         if self.level == Level::Warn && self.enf.dns_paused {
             return "Encrypted DNS is paused for this network's sign-in page".to_string();
+        }
+        if self.level == Level::Warn && self.enf.dns_unreachable {
+            return DNS_UNREACHABLE_TEXT.to_string();
+        }
+        if self.level == Level::Warn && self.enf.dns_offline {
+            return DNS_OFFLINE_TEXT.to_string();
         }
         self.level.header(self.drifts_today)
     }
@@ -195,12 +202,16 @@ async fn read_enforcement(p: &ArkadProxy<'_>) -> Option<Enforcement> {
     let dns_ok = dns_active(&dns);
     let dns_off_by_choice = dns_user_off(&dns);
     let dns_is_paused = dns_paused(&dns);
+    let dns_blocked = dns_unreachable(&dns);
+    let dns_no_internet = dns_offline(&dns);
     let browser_ok = browser_active(&browser, &sandbox);
     Some(Enforcement {
         mac,
         dns_ok,
         dns_user_off: dns_off_by_choice,
         dns_paused: dns_is_paused,
+        dns_unreachable: dns_blocked,
+        dns_offline: dns_no_internet,
         dns_detail: dns,
         hostname,
         ipv6,
