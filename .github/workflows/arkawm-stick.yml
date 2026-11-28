@@ -117,6 +117,21 @@ jobs:
           cd /mnt && sudo sha256sum arka-stick.raw.zst | sudo tee arka-stick.raw.zst.sha256
           ls -lh /mnt/arka-stick.raw.zst
 
+      - name: Sign and verify the USB checksum
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
+          COSIGN_PASSWORD: ""
+        run: |
+          cd /mnt
+          cosign sign-blob --key env://COSIGN_PRIVATE_KEY --tlog-upload=false \
+            --output-signature "$RUNNER_TEMP/checksum.sig.b64" arka-stick.raw.zst.sha256
+          sudo install -m 0644 "$RUNNER_TEMP/checksum.sig.b64" arka-stick.raw.zst.sha256.sig
+          base64 -d arka-stick.raw.zst.sha256.sig > "$RUNNER_TEMP/checksum.sig"
+          openssl dgst -sha256 -verify "$GITHUB_WORKSPACE/cosign.pub" \
+            -signature "$RUNNER_TEMP/checksum.sig" arka-stick.raw.zst.sha256
+          sha256sum --check --strict arka-stick.raw.zst.sha256
+          sudo install -m 0644 "$GITHUB_WORKSPACE/arkawm/image/VERIFY-USB.md" VERIFY-USB.md
+
       - name: Keep it
         uses: actions/upload-artifact@v4
         with:
@@ -124,6 +139,8 @@ jobs:
           path: |
             /mnt/arka-stick.raw.zst
             /mnt/arka-stick.raw.zst.sha256
+            /mnt/arka-stick.raw.zst.sha256.sig
+            /mnt/VERIFY-USB.md
           compression-level: 0
           retention-days: 3
           if-no-files-found: error
