@@ -57,7 +57,9 @@ pub fn frame(state: &mut ArkaWm, renderer: &mut GlesRenderer, output: &Output, p
     let origin = area.loc;
     let mut elements: Vec<OverlayElement> = Vec::new();
 
-    if pointer && !state.locked {
+    // The pointer is drawn while locked too: with the lock screen on several monitors it must
+    // be visible to click into the one to type on.
+    if pointer {
         elements.extend(pointer_elements(state, renderer, origin));
     }
 

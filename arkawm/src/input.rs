@@ -132,6 +132,20 @@ impl ArkaWm {
         let pointer = self.seat.get_pointer().unwrap();
         let serial = SERIAL_COUNTER.next_serial();
 
+        // Locked, with a lock screen on every monitor: a click gives the keyboard to the lock
+        // screen of the monitor the pointer is on, so the password goes where the user is looking.
+        if self.locked && button_state == ButtonState::Pressed {
+            let target = self.space.output_under(pointer.current_location()).next()
+                .and_then(|output| self.lock_surfaces.get(output))
+                .map(|lock| lock.wl_surface().clone());
+            let keyboard = self.seat.get_keyboard().unwrap();
+            if let Some(surface) = target {
+                if keyboard.current_focus().as_ref() != Some(&surface) {
+                    keyboard.set_focus(self, Some(surface), serial);
+                }
+            }
+        }
+
         // Picking a part of the screen for a screenshot: press, drag, let go.
         if self.region.is_some() && !self.locked {
             if button == BTN_LEFT {
