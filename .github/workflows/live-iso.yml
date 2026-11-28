@@ -155,7 +155,7 @@ jobs:
         id: iso
         if: steps.reuse.outputs.run == ''
         run: |
-          sudo podman run --rm --privileged --security-opt label=disable \
+          sudo podman run --rm --network=host --privileged --security-opt label=disable \
             --mount type=image,source=localhost/arka:live,destination=/rootfs \
             -v "$PWD/installer/live/build-iso.sh:/build-iso.sh:ro" \
             -v /mnt/out:/output -v "$HOME/iso-work:/work" \
@@ -168,7 +168,7 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q qemu-system-x86 qemu-utils gdisk mtools dosfstools socat swtpm swtpm-tools
           sudo modprobe vhost_vsock
           mkdir -p "$HOME/ovmf"
-          sudo podman run --rm quay.io/fedora/fedora:44 bash -c \
+          sudo podman run --rm --network=host quay.io/fedora/fedora:44 bash -c \
             'dnf install -y -q edk2-ovmf >/dev/null && tar -C /usr/share/edk2/ovmf -c OVMF_CODE_4M.secboot.qcow2 OVMF_VARS_4M.secboot.qcow2' \
             | tar -x -C "$HOME/ovmf"
           sudo OVMF_CODE="$HOME/ovmf/OVMF_CODE_4M.secboot.qcow2" OVMF_VARS="$HOME/ovmf/OVMF_VARS_4M.secboot.qcow2" \
