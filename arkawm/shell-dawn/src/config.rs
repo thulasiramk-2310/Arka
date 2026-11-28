@@ -247,6 +247,9 @@ mod tests {
         for name in ["background", "panel", "panel_raised", "border", "text", "text_dim", "accent", "accent_muted", "ok", "ok_muted", "warn"] {
             assert!(rgb(&values[&format!("colors.{name}")]).is_some(), "{name}");
         }
+        let (name, _, commands, _) = app(&values["apps.2"]).unwrap();
+        assert_eq!(name, "App Library");
+        assert_eq!(commands, ["nizho-capsule", "arka-capsule", "plasma-discover", "gnome-software"]);
         assert_eq!(split_commands(&values["commands.privacy"]), ["arka-dashboard"]);
         assert_eq!((1..=8).filter(|place| app(&values[&format!("apps.{place}")]).is_some()).count(), 8);
     }
