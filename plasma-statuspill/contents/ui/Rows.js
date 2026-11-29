@@ -19,7 +19,11 @@ function stateOf(kind, value) {
     if (kind === "bool") return value === true ? CONFIGURED : NOT_SET
     if (kind === "dns") {
         if (value === "Encrypted") return CONFIGURED
-        if (value === "Plaintext" || value === "Degraded" || value === "ForcedPlaintext") return ATTENTION
+        if (value === "Plaintext" || value === "Degraded" || value === "ForcedPlaintext" || value === "PausedForSignIn") return ATTENTION
+        // Set up, but lookups to its server fail on this network: needs attention.
+        if (value === "ServerUnreachable") return ATTENTION
+        // No internet on this network: encrypted DNS can't be checked, so it never counts as in place.
+        if (value === "Offline") return UNAVAILABLE
         return UNAVAILABLE
     }
     if (kind === "sandbox") {

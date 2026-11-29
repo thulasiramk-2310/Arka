@@ -19,3 +19,19 @@ pub fn compute(s: &ArkadState) -> u8 {
     if s.tracking_blocked                                       { n +=  5; }
     n
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_encrypted_earns_the_dns_points() {
+        let with = |dns_status| compute(&ArkadState { dns_status, ..ArkadState::default() });
+        let base = compute(&ArkadState::default());
+        assert_eq!(with(DnsStatus::Encrypted), base + 25);
+        for status in [DnsStatus::ForcedPlaintext, DnsStatus::PausedForSignIn, DnsStatus::ServerUnreachable,
+                       DnsStatus::Offline, DnsStatus::Plaintext, DnsStatus::Degraded, DnsStatus::Error] {
+            assert_eq!(with(status), base);
+        }
+    }
+}
