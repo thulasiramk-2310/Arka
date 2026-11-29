@@ -34,25 +34,31 @@ impl AsyncEnforcer for FirewallEnforcer {
     async fn update_state(&self, state: &SharedState) {
         // Check runtime rules, not just the zone's name: firewall-config and
         // other applications can add exceptions without changing that name.
-        let (zones, rules, direct, passthroughs, policies, dhcp) = tokio::join!(
+        let (zones, rules, direct, passthroughs, policies, dhcp, mdns) = tokio::join!(
             crate::command::run_patient("firewall-cmd", &["--get-active-zones"]),
             crate::command::run_patient("firewall-cmd", &["--zone=arkaos", "--list-all"]),
             crate::command::run_patient("firewall-cmd", &["--direct", "--get-all-rules"]),
             crate::command::run_patient("firewall-cmd", &["--direct", "--get-all-passthroughs"]),
             crate::command::run_patient("firewall-cmd", &["--list-all-policies"]),
             crate::command::run_patient("firewall-cmd", &["--info-service=dhcpv6-client"]),
+            crate::command::run_patient("firewall-cmd", &["--info-service=mdns"]),
         );
+        // A failed mdns lookup is empty text: restrictive_zone then accepts mdns only if it is not listed.
+        let mdns_text = mdns.map(|m| String::from_utf8_lossy(&m.stdout).into_owned()).unwrap_or_default();
+        let rules_text = rules.as_ref().map(|r| String::from_utf8_lossy(&r.stdout).into_owned()).unwrap_or_default();
         let on = match (zones, rules, direct, passthroughs, policies, dhcp) {
             (Ok(z), Ok(r), Ok(d), Ok(t), Ok(p), Ok(h)) =>
                 only_zone_active(&String::from_utf8_lossy(&z.stdout), ZONE)
-                && restrictive_zone(&String::from_utf8_lossy(&r.stdout))
+                && restrictive_zone(&String::from_utf8_lossy(&r.stdout), &mdns_text)
                 && String::from_utf8_lossy(&d.stdout).trim().is_empty()
                 && String::from_utf8_lossy(&t.stdout).trim().is_empty()
                 && !has_inbound_policy(&String::from_utf8_lossy(&p.stdout))
                 && dhcp_service_is_narrow(&String::from_utf8_lossy(&h.stdout)),
             _ => false,
         };
-        state.write().await.firewall = on;
+        let mut s = state.write().await;
+        s.firewall = on;
+        s.mdns_allowed = on && zone_lists_mdns(&rules_text);
     }
 }
 
@@ -69,13 +75,17 @@ fn only_zone_active(text: &str, zone: &str) -> bool {
 }
 
 // Missing fields or multiline rules are unconfirmed, never a successful check.
-fn restrictive_zone(text: &str) -> bool {
+// `mdns` is the text of `firewall-cmd --info-service=mdns`; the service is accepted in the zone only
+// when its definition is the narrow one.
+fn restrictive_zone(text: &str, mdns: &str) -> bool {
     let field = |name: &str| text.lines().find_map(|line| {
         let (key, value) = line.trim().split_once(':')?;
         (key == name).then_some(value.trim())
     });
     field("target") == Some("%%REJECT%%")
-        && field("services").is_some_and(|v| v.split_whitespace().all(|s| s == "dhcpv6-client"))
+        && field("services").is_some_and(|v| v.split_whitespace().all(|s| {
+            s == "dhcpv6-client" || (s == "mdns" && mdns_service_is_narrow(mdns))
+        }))
         && ["ports", "protocols", "source-ports", "forward-ports", "rich rules"]
             .iter().all(|key| field(key) == Some(""))
         && !text.lines().any(|l| l.trim_start().starts_with("rule "))
@@ -90,6 +100,28 @@ fn dhcp_service_is_narrow(text: &str) -> bool {
     });
     field("ports") == Some("546/udp")
         && field("destination") == Some("ipv6:fe80::/64")
+        && ["protocols", "source-ports"].iter().all(|key| field(key) == Some(""))
+        && ["helpers", "modules", "includes"].iter().all(|key| field(key).unwrap_or("").is_empty())
+}
+
+fn zone_lists_mdns(text: &str) -> bool {
+    text.lines().find_map(|line| {
+        let (key, value) = line.trim().split_once(':')?;
+        (key == "services").then(|| value.split_whitespace().any(|s| s == "mdns"))
+    }).unwrap_or(false)
+}
+
+// mDNS is multicast, to 224.0.0.251 and ff02::fb on UDP 5353 only. A service definition can be
+// overridden without changing its name, so the definition itself is checked.
+fn mdns_service_is_narrow(text: &str) -> bool {
+    let field = |name: &str| text.lines().find_map(|line| {
+        let (key, value) = line.trim().split_once(':')?;
+        (key == name).then_some(value.trim())
+    });
+    let mut destination: Vec<&str> = field("destination").unwrap_or("").split_whitespace().collect();
+    destination.sort_unstable();
+    field("ports") == Some("5353/udp")
+        && destination == ["ipv4:224.0.0.251", "ipv6:ff02::fb"]
         && ["protocols", "source-ports"].iter().all(|key| field(key) == Some(""))
         && ["helpers", "modules", "includes"].iter().all(|key| field(key).unwrap_or("").is_empty())
 }
@@ -147,12 +179,38 @@ mod tests {
     }
     #[test]
     fn zone_name_does_not_prove_restrictive_rules() {
-        assert!(restrictive_zone(CLOSED));
+        assert!(restrictive_zone(CLOSED, ""));
         for (old, new) in [("%%REJECT%%", "ACCEPT"), ("services: dhcpv6-client", "services: dhcpv6-client ssh"), ("ports: ", "ports: 8080/tcp"), ("protocols: ", "protocols: tcp"), ("source-ports: ", "source-ports: 22/tcp")] {
-            assert!(!restrictive_zone(&CLOSED.replace(old, new)));
+            assert!(!restrictive_zone(&CLOSED.replace(old, new), ""));
         }
-        assert!(!restrictive_zone(&format!("{CLOSED}    rule family=ipv4 accept\n")));
-        assert!(!restrictive_zone("arkaos\n"));
+        assert!(!restrictive_zone(&format!("{CLOSED}    rule family=ipv4 accept\n"), ""));
+        assert!(!restrictive_zone("arkaos\n", ""));
+    }
+    // `firewall-cmd --info-service=mdns` from firewalld 2.4.4 on Fedora 44, read from
+    // /usr/lib/firewalld/services/mdns.xml (offline, 2026-11-29).
+    const REAL_MDNS: &str = include_str!("testdata/fedora44-info-service-mdns.txt");
+
+    #[test]
+    fn mdns_listing_is_read_from_the_services_line_only() {
+        assert!(!zone_lists_mdns(CLOSED));
+        assert!(zone_lists_mdns(&CLOSED.replace("services: dhcpv6-client", "services: dhcpv6-client mdns")));
+        assert!(!zone_lists_mdns(&CLOSED.replace("ports: \n", "ports: mdns\n")));
+        assert!(!zone_lists_mdns(""));
+    }
+    #[test]
+    fn mdns_is_accepted_in_the_zone_only_with_the_narrow_service() {
+        let zone = CLOSED.replace("services: dhcpv6-client", "services: dhcpv6-client mdns");
+        assert!(mdns_service_is_narrow(REAL_MDNS));
+        assert!(restrictive_zone(&zone, REAL_MDNS));
+        assert!(!restrictive_zone(&zone, ""), "an unreadable definition is unconfirmed");
+        for (old, new) in [("5353/udp", "5353/udp 22/tcp"), ("ports: 5353/udp", "ports: 5353/tcp"),
+                           ("ipv4:224.0.0.251", "ipv4:0.0.0.0/0"), (" ipv6:ff02::fb", ""),
+                           ("includes: ", "includes: ssh"), ("helpers: ", "helpers: ftp"),
+                           ("protocols: ", "protocols: tcp"), ("source-ports: ", "source-ports: 53/udp")] {
+            assert!(!mdns_service_is_narrow(&REAL_MDNS.replace(old, new)), "{new}");
+            assert!(!restrictive_zone(&zone, &REAL_MDNS.replace(old, new)), "{new}");
+        }
+        assert!(!restrictive_zone(&CLOSED.replace("services: dhcpv6-client", "services: ssh mdns"), REAL_MDNS));
     }
     // As printed by `firewall-cmd --list-all-policies` on Fedora 44 (VM, 2026-10-05).
     const FEDORA_POLICIES: &str = "allow-host-ipv6 (active)\n  priority: -15000\n  target: CONTINUE\n  ingress-zones: ANY\n  egress-zones: HOST\n  services: \n  ports: \n  protocols: \n  masquerade: no\n  forward-ports: \n  source-ports: \n  icmp-blocks: \n  rich rules: \n\trule family=\"ipv6\" icmp-type name=\"neighbour-advertisement\" accept\n\trule family=\"ipv6\" icmp-type name=\"neighbour-solicitation\" accept\n\trule family=\"ipv6\" icmp-type name=\"router-advertisement\" accept\n\trule family=\"ipv6\" icmp-type name=\"redirect\" accept\n\

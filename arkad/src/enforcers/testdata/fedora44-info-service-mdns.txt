@@ -1,0 +1,8 @@
+mdns
+  ports: 5353/udp
+  protocols: 
+  source-ports: 
+  modules: 
+  destination: ipv4:224.0.0.251 ipv6:ff02::fb
+  includes: 
+  helpers: 

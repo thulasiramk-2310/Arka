@@ -32,7 +32,7 @@ impl ArkadState {
             "dns" => self.dns_status = DnsStatus::Error,
             "hostname" => self.hostname_privacy = false,
             "ipv6" => self.ipv6_privacy = false,
-            "firewall" => self.firewall = false,
+            "firewall" => { self.firewall = false; self.mdns_allowed = false; }
             "sandbox" => {
                 self.sandbox_status = SandboxStatus::Inactive;
                 self.browser_sandbox = BrowserSandbox::None;
@@ -53,6 +53,8 @@ pub struct ArkadState {
     pub ipv6_privacy: bool,
     /// Incoming connections rejected by the ArkaOS firewall zone.
     pub firewall: bool,
+    /// The ArkaOS zone lets mDNS in and the firewall check passed (read-only; Settings changes it).
+    pub mdns_allowed: bool,
     pub sandbox_status: SandboxStatus,
     pub browser_sandbox: BrowserSandbox,
     pub telemetry_blocked: bool,
@@ -69,6 +71,7 @@ impl Default for ArkadState {
             hostname_privacy: false,
             ipv6_privacy: false,
             firewall: false,
+            mdns_allowed: false,
             sandbox_status: SandboxStatus::Unknown("Initializing".into()),
             browser_sandbox: BrowserSandbox::Unknown("Initializing".into()),
             // ArkaOS ships no telemetry or tracking by default

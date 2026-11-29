@@ -78,6 +78,11 @@ does not prove every browser path works.
   protocol or application for personal information leaks.
 - **IPv6:** checks temporary-address preferences on enabled interfaces. Actual
   address generation and use depend on network configuration and traffic.
+- **mDNS:** off by default; the Settings switch turns on announcements and lets mDNS in through the firewall.
+- **Sign-in page check:** NetworkManager fetches a test page over plain HTTP from fedoraproject.org; it can be switched off in Settings, which stops sign-in page detection.
+- **Router DNS-over-TLS attempts:** the system still tries the network's own DNS server on port 853 alongside Quad9 (NetworkManager routing). These attempts fail on most networks.
+
+What an idle system sends is listed in [NETWORK-TRAFFIC.md](NETWORK-TRAFFIC.md).
 
 Failed observations must not be shown as protection. Offline operation, captive
 portals, VPNs, split DNS and reconnects need separate guest tests.

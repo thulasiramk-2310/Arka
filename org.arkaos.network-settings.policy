@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Lets Settings run arka-network-settings as root through pkexec, for two switches: mDNS on or off,
+     and the sign-in page check on or off.
+     Every call needs an administrator password; none is kept for later calls. -->
+<policyconfig>
+  <vendor>ArkaOS</vendor>
+  <action id="org.arkaos.network-settings">
+    <description>Change how this computer behaves on the network</description>
+    <message>Changing this network setting needs an administrator password.</message>
+    <icon_name>preferences-system-network</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/arka-network-settings</annotate>
+  </action>
+</policyconfig>

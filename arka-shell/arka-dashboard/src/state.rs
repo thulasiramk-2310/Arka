@@ -41,6 +41,7 @@ pub struct DashboardState {
     pub hostname_privacy: bool,
     pub ipv6_privacy: bool,
     pub firewall: bool,
+    pub mdns_allowed: bool,
     pub sandbox_status: SandboxStatus,
     pub browser_sandbox: BrowserSandbox,
     /// Unix seconds of arkad's last completed check (0 = never/unknown).
@@ -57,6 +58,7 @@ impl Default for DashboardState {
             hostname_privacy: false,
             ipv6_privacy: false,
             firewall: false,
+            mdns_allowed: false,
             sandbox_status: SandboxStatus::Unknown("…".into()),
             browser_sandbox: BrowserSandbox::Unknown("…".into()),
             last_check: 0,

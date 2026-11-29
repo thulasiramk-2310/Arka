@@ -1,0 +1,163 @@
+#!/bin/bash
+# arka-network-settings — the one privileged step behind Settings > Internet >
+# "Let devices on this network find this computer" and "Check whether this network needs a sign-in
+# page". Fixed verbs only:
+#   mdns on | mdns off
+#   connectivity-check on | connectivity-check off
+# Run through pkexec (org.arkaos.network-settings). Nothing else is accepted.
+# Every failure exits 1, so only pkexec itself can produce 126 or 127.
+set -euo pipefail
+
+usage() { echo "usage: arka-network-settings mdns on|off | connectivity-check on|off" >&2; exit 2; }
+[ "$#" -eq 2 ] || usage
+case "$1" in mdns|connectivity-check) ;; *) usage ;; esac
+case "$2" in on|off) ;; *) usage ;; esac
+
+# Test overrides are honoured for unprivileged callers only, never as root.
+systemctl_cmd=systemctl
+firewall_cmd=firewall-cmd
+zone_old=/etc/firewalld/zones/arkaos.xml.old
+nmcli_cmd=nmcli
+busctl_cmd=busctl
+nm_conf_dir=/etc/NetworkManager/conf.d
+readback_seconds=5
+# Touched after every change, so Settings can tell whether arkad's last check came after it.
+marker=/run/arkaos/mdns-changed
+if [ "$EUID" -ne 0 ]; then
+    systemctl_cmd=${ARKA_SYSTEMCTL:-systemctl}
+    firewall_cmd=${ARKA_FIREWALL_CMD:-firewall-cmd}
+    zone_old=${ARKA_ZONE_OLD:-$zone_old}
+    marker=${ARKA_MDNS_MARKER:-$marker}
+    nmcli_cmd=${ARKA_NMCLI:-nmcli}
+    busctl_cmd=${ARKA_BUSCTL:-busctl}
+    nm_conf_dir=${ARKA_NM_CONF_DIR:-$nm_conf_dir}
+    readback_seconds=${ARKA_READBACK_SECONDS:-$readback_seconds}
+fi
+
+run() { "$@" || exit 1; }
+
+touch_marker() {
+    run mkdir -p "$(dirname "$marker")"
+    run touch "$marker"
+}
+
+remove_mdns() {
+    run "$firewall_cmd" --permanent --zone=arkaos --remove-service=mdns
+    run "$firewall_cmd" --zone=arkaos --remove-service=mdns
+}
+
+# True when the zone is the closed one the image ships: reject, dhcpv6-client only, nothing else
+# listed. Judged by key, since firewalld rewrites the file's text.
+zone_is_closed() {
+    local listing=$1 key value target="" services="" seen_services=0
+    while IFS= read -r line; do
+        case "$line" in
+            [[:space:]]*) ;;
+            *) continue ;;
+        esac
+        key=${line#"${line%%[![:space:]]*}"}
+        value=${key#*:}
+        key=${key%%:*}
+        value=${value#"${value%%[![:space:]]*}"}
+        case "$key" in
+            "rule "*) return 1 ;;
+            target) target=$value ;;
+            services) services=$value; seen_services=1 ;;
+            ports|protocols|source-ports|forward-ports|icmp-blocks|"rich rules"|interfaces|sources)
+                [ -z "$value" ] || return 1 ;;
+            masquerade|forward|icmp-block-inversion)
+                [ "$value" = no ] || return 1 ;;
+        esac
+    done <<< "$listing"
+    [ "$target" = "%%REJECT%%" ] && [ "$seen_services" = 1 ] && [ "$services" = dhcpv6-client ]
+}
+
+# The check is NetworkManager's own: [connectivity] enabled=false in a conf.d file of ours, applied by a
+# configuration reload (no restart needed). NetworkManager's answer is read back, because a value set
+# over D-Bus earlier is stored separately and would override the file.
+connectivity_conf=$nm_conf_dir/90-arkaos-connectivity-check.conf
+
+write_connectivity_conf() { # $1: the whole file
+    local tmp
+    tmp=$(mktemp "$nm_conf_dir/.arkaos-connectivity.XXXXXX") || exit 1
+    printf '%s' "$1" > "$tmp" || { rm -f "$tmp"; exit 1; }
+    run chmod 0644 "$tmp"
+    run mv "$tmp" "$connectivity_conf"
+}
+
+nm_connectivity_check_enabled() { # prints "b true" or "b false"
+    "$busctl_cmd" --system get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager \
+        org.freedesktop.NetworkManager ConnectivityCheckEnabled 2>/dev/null
+}
+
+wait_for_connectivity_state() { # $1: "b true" or "b false"
+    local tries=$((readback_seconds * 4)) i
+    for ((i = 0; i < tries; i++)); do
+        [ "$(nm_connectivity_check_enabled || true)" = "$1" ] && return 0
+        sleep 0.25
+    done
+    [ "$(nm_connectivity_check_enabled || true)" = "$1" ]
+}
+
+restore_connectivity_conf() { # $1: 1 if there was a file before, $2: its content
+    if [ "$1" = 1 ]; then
+        write_connectivity_conf "$2"
+    else
+        run rm -f "$connectivity_conf"
+    fi
+}
+
+connectivity_check() { # $1: on | off
+    local had_conf=0 previous="" expected
+    if [ -f "$connectivity_conf" ]; then
+        had_conf=1
+        previous=$(cat "$connectivity_conf"; printf x)
+        previous=${previous%x}
+    fi
+    if [ "$1" = off ]; then
+        expected="b false"
+        write_connectivity_conf $'[connectivity]\nenabled=false\n'
+    else
+        expected="b true"
+        run rm -f "$connectivity_conf"
+    fi
+    # If the reload fails, or NetworkManager doesn't report what was asked for, put the file back as it was.
+    if ! "$nmcli_cmd" general reload conf || ! wait_for_connectivity_state "$expected"; then
+        restore_connectivity_conf "$had_conf" "$previous"
+        "$nmcli_cmd" general reload conf || true
+        exit 1
+    fi
+}
+
+if [ "$1" = connectivity-check ]; then
+    connectivity_check "$2"
+    exit 0
+fi
+
+case "$2" in
+    off)
+        run "$systemctl_cmd" disable --now avahi-daemon.socket avahi-daemon.service
+        remove_mdns
+        # firewalld keeps its own copy of the zone under /etc once a service was added, and that
+        # copy hides later updates to the shipped zone. When nothing else was changed, go back to
+        # the shipped zone.
+        listing=$("$firewall_cmd" --permanent --zone=arkaos --list-all) || exit 1
+        if zone_is_closed "$listing"; then
+            run "$firewall_cmd" --permanent --load-zone-defaults=arkaos
+            rm -f "$zone_old"
+        fi
+        touch_marker
+        ;;
+    on)
+        run "$firewall_cmd" --permanent --zone=arkaos --add-service=mdns
+        run "$firewall_cmd" --zone=arkaos --add-service=mdns
+        if ! "$systemctl_cmd" enable --now avahi-daemon.socket avahi-daemon.service; then
+            # Don't leave the firewall open for a service that isn't running.
+            "$firewall_cmd" --permanent --zone=arkaos --remove-service=mdns || true
+            "$firewall_cmd" --zone=arkaos --remove-service=mdns || true
+            touch_marker
+            exit 1
+        fi
+        touch_marker
+        ;;
+esac

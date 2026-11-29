@@ -21,6 +21,10 @@ on:
       - ".github/workflows/checks.yml"
       - "convert/**"
       - "arka-arm-boot-counter"
+      - "arka-network-settings"
+      - "org.arkaos.network-settings.policy"
+      - "scripts/test-network-settings.py"
+      - "scripts/testdata/firewalld-zone-closed-listall.txt"
       - "plymouth-theme-arkaos/**"
       - "scripts/test-arka-convert.py"
       - "scripts/test-wheel-formats.py"
@@ -47,6 +51,10 @@ on:
       - ".github/workflows/checks.yml"
       - "convert/**"
       - "arka-arm-boot-counter"
+      - "arka-network-settings"
+      - "org.arkaos.network-settings.policy"
+      - "scripts/test-network-settings.py"
+      - "scripts/testdata/firewalld-zone-closed-listall.txt"
       - "plymouth-theme-arkaos/**"
       - "scripts/test-arka-convert.py"
       - "scripts/test-wheel-formats.py"
@@ -64,9 +72,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check shell helpers
-        run: shellcheck arkaos-oobe-apply arka-plasma-firstrun arkaos-firefox arkaos-firstboot scripts/flash-usb.sh
+        run: shellcheck arkaos-oobe-apply arka-plasma-firstrun arkaos-firefox arkaos-firstboot scripts/flash-usb.sh arka-network-settings
       - name: Check first-run shell syntax
-        run: bash -n arkaos-oobe-apply && bash -n arkaos-firstboot && bash -n arkaos-settings
+        run: bash -n arkaos-oobe-apply && bash -n arkaos-firstboot && bash -n arkaos-settings && bash -n arka-network-settings
       - name: Test setup with isolated accounts and paths
         run: python3 scripts/test-oobe-apply.py
       - name: Test USB source preflight without devices
@@ -77,6 +85,8 @@ jobs:
         run: python3 scripts/test-wheel-formats.py
       - name: Test the boot counter's failure paths with fake commands
         run: sh -n arka-arm-boot-counter && python3 scripts/test-arm-boot-counter.py
+      - name: Test the network settings helper's call order and failure paths with fake commands
+        run: python3 scripts/test-network-settings.py
       - name: Test arka install (permission wording and the app list)
         run: python3 -I -m unittest discover -s apps -p 'test_*.py'
 

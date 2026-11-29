@@ -109,7 +109,7 @@ const ROW_MIN_WIDTH: i32 = 360;
 enum Row { Checking, Configured, Attention, Unavailable, Stale, OffHere, Paused, Blocked }
 
 /// One setting: what it does (never a promise of protection) + its status.
-struct SettingRow { dot: gtk4::Box, state: gtk4::Label, act: gtk4::Label }
+struct SettingRow { dot: gtk4::Box, state: gtk4::Label, act: gtk4::Label, detail: gtk4::Label }
 
 impl SettingRow {
     fn new(parent: &gtk4::FlowBox, title: &str, does: &str) -> Self {
@@ -144,7 +144,7 @@ impl SettingRow {
         row.append(&col);
         row.append(&state);
         parent.insert(&row, -1);
-        SettingRow { dot, state, act }
+        SettingRow { dot, state, act, detail }
     }
 
     fn set(&self, st: Row) {
@@ -599,7 +599,7 @@ pub fn build(
     let host = SettingRow::new(&grid, "Computer name", "Keeps the name chosen in setup: \"arka\" unless you picked your own.");
     let ipv6 = SettingRow::new(&grid, "Temporary IPv6 addresses", "Uses temporary IPv6 addresses that change over time.");
     let sandbox = SettingRow::new(&grid, "Sandboxed browser", "Opens Firefox in a sandbox that sees only your Downloads folder and files you have picked in the file dialog.");
-    let fw = SettingRow::new(&grid, "Firewall", "Rejects connections other computers try to open to this one.");
+    let fw = SettingRow::new(&grid, "Firewall", FIREWALL_DETAIL);
 
     // Per-network exception for networks that block encrypted DNS (hotels,
     // captive portals). Shown only when DNS isn't encrypted right now.
@@ -961,6 +961,13 @@ fn dns_row(status: &DnsStatus) -> Row {
     }
 }
 
+const FIREWALL_DETAIL: &str = "Rejects connections other computers try to open to this one.";
+const FIREWALL_DETAIL_MDNS: &str = "Rejects connections other computers try to open to this one, except mDNS messages (Settings > Internet).";
+
+fn firewall_detail(mdns_allowed: bool) -> &'static str {
+    if mdns_allowed { FIREWALL_DETAIL_MDNS } else { FIREWALL_DETAIL }
+}
+
 fn apply_privacy(s: &DashboardState, rows: [&SettingRow; 6], summary: &Summary, fresh: &gtk4::Label, tech: &gtk4::Label) {
     if !s.available {
         for r in rows { r.set(Row::Unavailable); }
@@ -978,6 +985,7 @@ fn apply_privacy(s: &DashboardState, rows: [&SettingRow; 6], summary: &Summary, 
         (SandboxStatus::Unknown(_), _) | (_, BrowserSandbox::Unknown(_)) => Row::Checking,
         (st, br) => b(st.is_active() && br.is_isolated()),
     };
+    rows[5].detail.set_text(firewall_detail(s.firewall && s.mdns_allowed));
     let states = [dns, b(s.mac_randomization), b(s.hostname_privacy), b(s.ipv6_privacy), sandbox, b(s.firewall)];
     let shown = states.map(|st| if stale && st != Row::Checking { Row::Stale } else { st });
     for (r, st) in rows.into_iter().zip(shown) {
@@ -1352,5 +1360,21 @@ mod verdict_badge_tests {
     fn other_verdicts_are_never_reworded() {
         assert_eq!(verdict_badge_text("Warning", true), "Warning");
         assert_eq!(verdict_badge_text("Critical", true), "Critical");
+    }
+}
+
+#[cfg(test)]
+mod firewall_detail_tests {
+    use super::firewall_detail;
+
+    #[test]
+    fn mentions_mdns_only_when_it_is_allowed() {
+        assert!(!firewall_detail(false).contains("mDNS"));
+        assert!(firewall_detail(true).contains("except mDNS messages"));
+        for text in [firewall_detail(true), firewall_detail(false)] {
+            for word in ["secure", "private", "protect", "anonymous"] {
+                assert!(!text.to_lowercase().contains(word), "{word} in {text}");
+            }
+        }
     }
 }
