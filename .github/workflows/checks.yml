@@ -31,6 +31,8 @@ on:
       - "scripts/test-wheel-formats.py"
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
+      - "greenboot/**"
+      - "scripts/test-greenboot-check.py"
       - "scripts/qml/**"
   pull_request:
     paths:
@@ -62,6 +64,8 @@ on:
       - "scripts/test-wheel-formats.py"
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
+      - "greenboot/**"
+      - "scripts/test-greenboot-check.py"
       - "scripts/qml/**"
   workflow_dispatch:
 
@@ -87,6 +91,8 @@ jobs:
         run: python3 scripts/test-wheel-formats.py
       - name: Test the boot counter's failure paths with fake commands
         run: sh -n arka-arm-boot-counter && python3 scripts/test-arm-boot-counter.py
+      - name: Test the greenboot service check with fake systemctl and sleep
+        run: bash -n greenboot/40-arkaos-services.sh && shellcheck greenboot/40-arkaos-services.sh && python3 scripts/test-greenboot-check.py
       - name: Test the network settings helper's call order and failure paths with fake commands
         run: python3 scripts/test-network-settings.py
       - name: Test arka install (permission wording and the app list)
