@@ -683,10 +683,134 @@ fn page_internet() -> gtk4::Widget {
     });
     phone_group.add(&phone_row);
 
+    // mDNS: avahi is disabled in the image and the firewall zone doesn't list mdns until this is on. Changing it
+    // needs an administrator password (pkexec); the switch always shows what is actually set.
+    let mdns_row = adw::SwitchRow::new();
+    mdns_row.set_title(MDNS_TITLE);
+    let mdns_now = mdns_enabled();
+    // What the switch last showed, so a change made below isn't mistaken for a click.
+    let shown = std::rc::Rc::new(std::cell::Cell::new(mdns_now));
+    mdns_row.set_subtitle(mdns_subtitle(MdnsResult::Shown(mdns_now)));
+    mdns_row.set_active(mdns_now);
+    mdns_row.connect_active_notify(move |row| {
+        let want = row.is_active();
+        if want == shown.get() {
+            return;
+        }
+        let (row, shown) = (row.clone(), shown.clone());
+        row.set_sensitive(false);
+        glib::spawn_future_local(async move {
+            let (code, now) = gtk4::gio::spawn_blocking(move || {
+                let code = set_mdns(want);
+                // After a success show what was asked for: arkad's answer lags by up to a minute.
+                // After a failure or a refusal, read what is really set.
+                (code, if code == Some(0) { want } else { mdns_enabled() })
+            }).await.unwrap_or((None, !want));
+            shown.set(now);
+            row.set_active(now);
+            row.set_sensitive(true);
+            row.set_subtitle(mdns_subtitle(mdns_result(code, now)));
+        });
+    });
+    phone_group.add(&mdns_row);
+
     b.append(&group);
     b.append(&dns_group);
     b.append(&phone_group);
     b.upcast()
+}
+
+const MDNS_TITLE: &str = "Let devices on this network find this computer";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MdnsResult {
+    /// Nothing went wrong: describe the setting as it is now.
+    Shown(bool),
+    /// pkexec exits 126 or 127 when the password dialog is dismissed or the password is wrong.
+    Refused,
+    Failed,
+}
+
+fn mdns_subtitle(r: MdnsResult) -> &'static str {
+    match r {
+        MdnsResult::Shown(false) => "Off. This computer doesn't announce its name on the network (mDNS), and it can't find \
+             printers or other devices that are only listed that way.",
+        MdnsResult::Shown(true) => "On. This computer announces its name to devices on the same network (mDNS) and can find \
+             printers and other devices that announce themselves. The firewall lets these mDNS messages in.",
+        MdnsResult::Refused => "Changing this needs an administrator password. Nothing was changed.",
+        MdnsResult::Failed => "Couldn't change this. The switch shows the current setting.",
+    }
+}
+
+/// What happened after asking for a change. `code` is pkexec's exit code (None: it could not be started).
+fn mdns_result(code: Option<i32>, now: bool) -> MdnsResult {
+    match code {
+        Some(0) => MdnsResult::Shown(now),
+        Some(126 | 127) => MdnsResult::Refused,
+        _ => MdnsResult::Failed,
+    }
+}
+
+/// Runs a read-only command with a time limit; its stdout when it succeeded.
+fn read_output(program: &str, args: &[&str]) -> Option<String> {
+    let o = Command::new("timeout").arg("3").arg(program).args(args).current_dir(glib::home_dir()).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// `busctl get-property` prints "b true" or "b false".
+fn parse_bool_property(text: &str) -> bool {
+    text.trim() == "b true"
+}
+
+/// What the switch shows when the page opens. Avahi running or enabled counts as on. arkad's `MdnsAllowed`
+/// counts when nothing changed this boot (`changed` is None: the helper's marker file doesn't exist), or
+/// when arkad checked strictly after the helper last ran: arkad refreshes about once a minute, so an older
+/// answer can predate the change just made. With no readable `LastCheck`, arkad is ignored. Either half
+/// alone shows as on, so a half-on computer can be switched off.
+fn mdns_shown(avahi_on: bool, arkad_allowed: Option<bool>, arkad_checked: Option<u64>, changed: Option<u64>) -> bool {
+    let arkad_is_fresh = match (arkad_checked, changed) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(checked), Some(changed)) => checked > changed,
+    };
+    avahi_on || (arkad_is_fresh && arkad_allowed == Some(true))
+}
+
+/// `busctl get-property` prints "t 1700000000" for a D-Bus uint64.
+fn parse_u64_property(text: &str) -> Option<u64> {
+    text.trim().strip_prefix("t ")?.trim().parse().ok()
+}
+
+/// Written by arka-network-settings after every change; absent until the first change this boot.
+const MDNS_MARKER: &str = "/run/arkaos/mdns-changed";
+
+/// None when the marker doesn't exist or its time can't be read.
+fn marker_time(path: &str) -> Option<u64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    modified.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs())
+}
+
+fn arkad_property(name: &str) -> Option<String> {
+    read_output("busctl", &["--system", "get-property", "org.arka.arkad", "/org/arka/arkad", "org.arka.arkad", name])
+}
+
+fn mdns_enabled() -> bool {
+    let avahi_on = run_ok("timeout", &["3", "systemctl", "is-active", "--quiet", "avahi-daemon.service"])
+        || read_output("systemctl", &["is-enabled", "avahi-daemon.socket"]).is_some_and(|t| t.trim() == "enabled");
+    if avahi_on {
+        return true;
+    }
+    let allowed = arkad_property("MdnsAllowed").map(|t| parse_bool_property(&t));
+    let checked = arkad_property("LastCheck").and_then(|t| parse_u64_property(&t));
+    mdns_shown(avahi_on, allowed, checked, marker_time(MDNS_MARKER))
+}
+
+/// The helper's exit code, or None when it could not be started.
+fn set_mdns(on: bool) -> Option<i32> {
+    Command::new("pkexec")
+        .args(["/usr/libexec/arka-network-settings", "mdns", if on { "on" } else { "off" }])
+        .current_dir(glib::home_dir())
+        .output().ok().and_then(|o| o.status.code())
 }
 
 fn phone_subtitle(on: bool) -> &'static str {
@@ -1064,4 +1188,96 @@ fn apply_wallpaper(path: String, row: adw::ActionRow) {
             row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
         }
     });
+}
+
+#[cfg(test)]
+mod mdns_tests {
+    use super::{marker_time, mdns_result, mdns_shown, mdns_subtitle, parse_bool_property, parse_u64_property, MdnsResult, MDNS_TITLE};
+
+    #[test]
+    fn each_result_has_its_own_text() {
+        assert!(mdns_subtitle(MdnsResult::Shown(false)).starts_with("Off."));
+        assert!(mdns_subtitle(MdnsResult::Shown(true)).starts_with("On."));
+        assert_eq!(mdns_subtitle(MdnsResult::Refused), "Changing this needs an administrator password. Nothing was changed.");
+        assert_eq!(mdns_subtitle(MdnsResult::Failed), "Couldn't change this. The switch shows the current setting.");
+    }
+
+    #[test]
+    fn exit_codes_map_to_results() {
+        assert_eq!(mdns_result(Some(0), true), MdnsResult::Shown(true));
+        assert_eq!(mdns_result(Some(0), false), MdnsResult::Shown(false));
+        assert_eq!(mdns_result(Some(126), true), MdnsResult::Refused);
+        assert_eq!(mdns_result(Some(127), false), MdnsResult::Refused);
+        assert_eq!(mdns_result(Some(1), true), MdnsResult::Failed);
+        assert_eq!(mdns_result(Some(2), false), MdnsResult::Failed);
+        assert_eq!(mdns_result(None, false), MdnsResult::Failed);
+    }
+
+    #[test]
+    fn arkads_property_text_is_read_strictly() {
+        assert!(parse_bool_property("b true\n"));
+        assert!(!parse_bool_property("b false\n"));
+        assert!(!parse_bool_property(""));
+        assert!(!parse_bool_property("s \"true\""));
+    }
+
+    #[test]
+    fn a_stale_arkad_answer_is_ignored() {
+        // Switched off at 100, arkad last checked at 90 and still says allowed.
+        assert!(!mdns_shown(false, Some(true), Some(90), Some(100)));
+        // Same second counts as not newer.
+        assert!(!mdns_shown(false, Some(true), Some(100), Some(100)));
+    }
+
+    #[test]
+    fn a_fresh_arkad_answer_shows_a_half_on_computer_as_on() {
+        assert!(mdns_shown(false, Some(true), Some(110), Some(100)));
+        assert!(!mdns_shown(false, Some(false), Some(110), Some(100)));
+        assert!(!mdns_shown(false, None, Some(110), Some(100)));
+    }
+
+    #[test]
+    fn with_no_change_this_boot_arkad_is_trusted() {
+        assert!(mdns_shown(false, Some(true), Some(1_795_923_773), None));
+        assert!(!mdns_shown(false, Some(false), Some(1_795_923_773), None));
+    }
+
+    #[test]
+    fn without_a_readable_last_check_arkad_is_ignored() {
+        assert!(!mdns_shown(false, Some(true), None, None));
+        assert!(!mdns_shown(false, Some(true), None, Some(100)));
+    }
+
+    #[test]
+    fn avahi_running_or_enabled_shows_on() {
+        assert!(mdns_shown(true, None, None, None));
+        assert!(mdns_shown(true, Some(false), Some(110), Some(100)));
+    }
+
+    #[test]
+    fn busctl_property_text_is_parsed_strictly() {
+        // As printed by busctl on the VM.
+        assert_eq!(parse_u64_property("t 1795923773\n"), Some(1_795_923_773));
+        assert_eq!(parse_u64_property("u 1795923773"), None);
+        assert_eq!(parse_u64_property("b false"), None);
+        assert_eq!(parse_u64_property(""), None);
+        assert!(!parse_bool_property("b false\n"));
+    }
+
+    #[test]
+    fn marker_time_is_none_for_a_missing_file_and_set_for_a_real_one() {
+        assert_eq!(marker_time("/nonexistent/arkaos/mdns-changed"), None);
+        assert!(marker_time("/proc/self/status").is_some() || marker_time("/").is_some());
+    }
+
+    #[test]
+    fn the_copy_makes_no_security_claims() {
+        let all = [MDNS_TITLE, mdns_subtitle(MdnsResult::Shown(false)), mdns_subtitle(MdnsResult::Shown(true)),
+                   mdns_subtitle(MdnsResult::Refused), mdns_subtitle(MdnsResult::Failed)];
+        for text in all {
+            for word in ["secure", "private", "protect", "anonymous"] {
+                assert!(!text.to_lowercase().contains(word), "{word} in {text}");
+            }
+        }
+    }
 }

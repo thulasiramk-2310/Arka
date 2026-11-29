@@ -119,6 +119,8 @@ COPY arka-apply-look /usr/libexec/arka-apply-look
 COPY convert/arka-convert /usr/bin/arka-convert
 COPY apps/arka-install /usr/bin/arka
 COPY arka-install/org.arkaos.install.policy /usr/share/polkit-1/actions/org.arkaos.install.policy
+COPY arka-network-settings /usr/libexec/arka-network-settings
+COPY org.arkaos.network-settings.policy /usr/share/polkit-1/actions/org.arkaos.network-settings.policy
 COPY apps/apps.json /usr/share/arkaos/apps.json
 COPY convert/arka-convert-image.desktop /usr/share/kio/servicemenus/arka-convert-image.desktop
 COPY convert/arka-convert-pdf.desktop /usr/share/kio/servicemenus/arka-convert-pdf.desktop
@@ -632,6 +634,11 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     # systemd-ssh-generator serves without sshd.service.
     printf 'disable sshd.service\ndisable sshd.socket\n' > /usr/lib/systemd/system-preset/10-arka-no-sshd.preset && \
     systemctl disable sshd.service sshd.socket && \
+    # No mDNS announcements until the user turns them on in Settings (decided 2026-11-29): avahi would
+    # otherwise tell every network this computer's name. The firewall zone already rejects inbound mDNS.
+    test -f /usr/lib/systemd/system/avahi-daemon.service && \
+    printf 'disable avahi-daemon.service\ndisable avahi-daemon.socket\n' > /usr/lib/systemd/system-preset/10-arka-no-avahi.preset && \
+    systemctl disable avahi-daemon.service avahi-daemon.socket && \
     for u in $(rpm -ql greenboot | grep -E '^/usr/lib/systemd/system/[^/]+\.service$' | xargs -n1 basename); do \
       systemctl enable "$u" && echo "greenboot: enabled $u"; \
     done
@@ -684,7 +691,7 @@ COPY lockscreen/arka-lockscreen-patch.py /tmp/arka-lockscreen-patch.py
 RUN python3 /tmp/arka-lockscreen-patch.py && rm /tmp/arka-lockscreen-patch.py
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=arkaos/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=arkaos' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
+    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/libexec/arka-network-settings /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/bin/bootc upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-arkaos-no-auto-reboot.conf && \

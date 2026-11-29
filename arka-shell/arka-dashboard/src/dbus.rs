@@ -24,6 +24,8 @@ trait Arkad {
     #[zbus(property)]
     fn firewall(&self) -> zbus::Result<bool>;
     #[zbus(property)]
+    fn mdns_allowed(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
     fn sandbox_status(&self) -> zbus::Result<String>;
     #[zbus(property)]
     fn browser_sandbox(&self) -> zbus::Result<String>;
@@ -104,6 +106,8 @@ async fn fetch_full(
         ipv6_privacy:      proxy.ipv6_privacy().await?,
         // Older arkad builds have no firewall check: show it as not configured.
         firewall:          proxy.firewall().await.unwrap_or(false),
+        // Older arkad builds have no such property: mDNS is then not shown as allowed.
+        mdns_allowed:      proxy.mdns_allowed().await.unwrap_or(false),
         sandbox_status:    SandboxStatus::from(proxy.sandbox_status().await?),
         browser_sandbox:   BrowserSandbox::from(proxy.browser_sandbox().await?),
         last_check,

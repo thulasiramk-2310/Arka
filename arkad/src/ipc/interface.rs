@@ -51,6 +51,13 @@ impl ArkadIface {
         self.state.read().await.firewall
     }
 
+    /// True when the firewall check passed and the zone lets mDNS in. Settings reads this because
+    /// firewall-cmd's zone queries need administrator rights.
+    #[zbus(property)]
+    async fn mdns_allowed(&self) -> bool {
+        self.state.read().await.mdns_allowed
+    }
+
     #[zbus(property)]
     async fn sandbox_status(&self) -> String {
         self.state.read().await.sandbox_status.as_str().to_owned()
