@@ -224,9 +224,9 @@ def unreadable(path):
     if kind_of(path) not in ("audio", "video"):
         return None
     with tempfile.TemporaryDirectory(prefix="arka-convert-") as d:
-        done = subprocess.run(sandbox_prefix(Path(d)) + [
+        done = subprocess.run(boxed(Path(d), [
             "ffmpeg", "-nostdin", "-v", "error", "-i", str(Path(path).resolve()), "-map", "0:v:0?", "-map", "0:a:0?",
-            "-t", "0.2", "-f", "null", "-"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+            "-t", "0.2", "-f", "null", "-"]), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
     return missing_codec(done.stderr)
 
 
@@ -269,25 +269,72 @@ def free_name(directory, stem, ext):
     return candidate
 
 
-def sandbox_prefix(scratch, private_tmp=False):
-    """The bubblewrap command that runs a converter with no network. private_tmp gives it an empty
-    /tmp of its own (LibreOffice insists on one and ignores TMPDIR); the real /tmp is not visible then."""
+# Where people's files live on a Fedora system (image-based ones link /home, /root, /mnt, /opt, /srv and /media
+# into /var and /run). Each is hidden behind an empty folder in the sandbox, whichever of the link or its target
+# exists. Everything the converter may read is then added back, one file at a time.
+USER_DATA_DIRS = ("/var/home", "/home", "/root", "/var/roothome", "/run/media", "/media", "/mnt", "/var/mnt",
+                  "/srv", "/var/srv", "/opt", "/var/opt", "/var/tmp", "/var/spool/mail", "/var/mail")
+# Files here are already visible through the read-only copy of the system.
+SYSTEM_DIRS = ("/usr/", "/etc/", "/lib/", "/lib64/", "/bin/", "/sbin/", "/sys/", "/proc/", "/dev/")
+
+
+# A format that spans several files (.cue with .bin, .shp with its siblings) needs those files named in
+# the command too: a file the converter finds on its own next to its input is not visible.
+def files_in(scratch, cmd):
+    """The existing files a command names as arguments outside its scratch folder and the system: what the
+    converter has to read in place. Relative names are relative to scratch, where the sandbox starts."""
+    scratch_real = os.path.realpath(scratch)
+    found = []
+    for arg in cmd:
+        if not arg or arg.startswith("-") or "\0" in arg:
+            continue
+        path = os.path.normpath(os.path.join(scratch, arg))
+        real = os.path.realpath(path)
+        if real == scratch_real or real.startswith(scratch_real + os.sep) or path.startswith(SYSTEM_DIRS):
+            continue
+        if os.path.isfile(real) and (path, real) not in found:
+            found.append((path, real))
+    return found
+
+
+def sandbox_prefix(scratch, private_tmp=False, inputs=()):
+    """The bubblewrap command that runs a converter with no network. The system
+    is read-only, the places user data lives are empty, /tmp is empty, and only the scratch folder (writable)
+    and each of `inputs` (read-only) are added back. An input is a path, or a (path, real path) pair: the file
+    is bound at the path the command will use, from its real location (symlinks resolved first).
+    private_tmp is kept for the callers that asked for it (LibreOffice insists on a /tmp of its own and ignores
+    TMPDIR); /tmp is always private now."""
     if os.environ.get("ARKA_CONVERT_UNSANDBOXED") == "1":  # tests only
         return []
     bwrap = shutil.which("bwrap")
     if not bwrap:
         raise RuntimeError("the sandbox (bubblewrap) is not installed")
+    hidden = []
+    for d in USER_DATA_DIRS:
+        # A link such as /home -> var/home is hidden through its target.
+        if os.path.isdir(d) and not os.path.islink(d):
+            hidden += ["--tmpfs", d]
+    binds = []
+    for item in inputs:
+        path, real = item if isinstance(item, tuple) else (str(item), os.path.realpath(item))
+        binds += ["--ro-bind", real, path]
+    # tmpfs mounts come first: whatever is bound beneath them has to be bound after.
     return [bwrap, "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent",
             "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-            "--tmpfs", "/run/user", *(["--tmpfs", "/tmp"] if private_tmp else []),
-            "--bind", str(scratch), str(scratch),
+            "--tmpfs", "/run/user", "--tmpfs", "/tmp", *hidden,
+            "--bind", str(scratch), str(scratch), *binds,
             "--chdir", str(scratch), "--setenv", "HOME", str(scratch),
             "--setenv", "TMPDIR", str(scratch)]
 
 
+def boxed(scratch, cmd):
+    """cmd inside the sandbox, with the files it names (outside scratch) readable in place."""
+    return sandbox_prefix(scratch, inputs=files_in(scratch, cmd)) + cmd
+
+
 def run(scratch, cmd, timeout=None, private_tmp=False):
     try:
-        done = subprocess.run(sandbox_prefix(scratch, private_tmp) + cmd, stdin=subprocess.DEVNULL,
+        done = subprocess.run(sandbox_prefix(scratch, private_tmp, files_in(scratch, cmd)) + cmd, stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"{cmd[0]} took too long and was stopped") from None
@@ -298,8 +345,8 @@ def run(scratch, cmd, timeout=None, private_tmp=False):
 
 def media_seconds(scratch, inp):
     """The length of a sound or video file in seconds, or None if unknown."""
-    done = subprocess.run(sandbox_prefix(scratch) + [
-        "ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", inp],
+    done = subprocess.run(boxed(scratch, [
+        "ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", inp]),
         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     try:
         seconds = float(done.stdout.strip())
@@ -323,7 +370,7 @@ def run_ffmpeg(scratch, cmd, total, on_progress):
     """Run ffmpeg in the sandbox, calling on_progress(fraction) as it goes."""
     errors = scratch / "ffmpeg-errors.txt"
     with open(errors, "w") as err, subprocess.Popen(
-            sandbox_prefix(scratch) + cmd[:1] + ["-progress", "pipe:1", "-nostats"] + cmd[1:],
+            boxed(scratch, cmd[:1] + ["-progress", "pipe:1", "-nostats"] + cmd[1:]),
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err, text=True) as proc:
         try:
             for line in proc.stdout:
@@ -348,8 +395,8 @@ def readable_image(scratch, src):
         return str(src)
     png = scratch / "decoded.png"
     # An AVIF with see-through parts keeps them as a second, grey picture: put it back as alpha.
-    streams = subprocess.run(sandbox_prefix(scratch) + ["ffprobe", "-v", "error", "-select_streams", "v",
-                             "-show_entries", "stream=index", "-of", "csv=p=0", str(src)],
+    streams = subprocess.run(boxed(scratch, ["ffprobe", "-v", "error", "-select_streams", "v",
+                             "-show_entries", "stream=index", "-of", "csv=p=0", str(src)]),
                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60).stdout.split()
     # Exactly two pictures is a colour picture and its alpha; anything else (a grid, an animation) is
     # read as its first picture only.
@@ -539,7 +586,7 @@ def convert_one(src, fmt, on_progress=None, level="light"):
         elif fmt == "docx":
             # Word from a PDF carries the text over; the layout will differ, and a scanned PDF
             # has no text to carry (there is no text recognition yet), so that is said plainly.
-            text = subprocess.run(sandbox_prefix(scratch) + ["pdftotext", "-l", "10", inp, "-"],
+            text = subprocess.run(boxed(scratch, ["pdftotext", "-l", "10", inp, "-"]),
                                   stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
             if len(text.strip()) < 20:
                 raise RuntimeError("this PDF has no text to carry over (it looks scanned); "
@@ -614,8 +661,8 @@ def drawing_to(scratch, src, fmt):
     page = scratch / "in.pdf"
     if not page.exists():
         raise RuntimeError("LibreOffice could not draw it: it may be damaged")
-    done = subprocess.run(sandbox_prefix(scratch) + ["gs", "-q", "-dSAFER", "-dNOPAUSE", "-dBATCH", "-sDEVICE=bbox",
-                                                     str(page)],
+    done = subprocess.run(boxed(scratch, ["gs", "-q", "-dSAFER", "-dNOPAUSE", "-dBATCH", "-sDEVICE=bbox",
+                                                     str(page)]),
                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
     m = re.search(r"%%HiResBoundingBox: ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+)", done.stderr)
     if not m or float(m.group(3)) <= float(m.group(1)) or float(m.group(4)) <= float(m.group(2)):
@@ -899,7 +946,7 @@ def searchable_pdf(path):
     out_dir = save_dir(src.parent)
     scratch = Path(tempfile.mkdtemp(prefix=".arka-convert-", dir=out_dir))
     try:
-        text = subprocess.run(sandbox_prefix(scratch) + ["pdftotext", "-l", "10", str(src), "-"],
+        text = subprocess.run(boxed(scratch, ["pdftotext", "-l", "10", str(src), "-"]),
                               stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
         if len(text.strip()) >= 20:
             raise RuntimeError("this PDF already has text you can search and copy")
@@ -1194,10 +1241,10 @@ def sound_opts(ext):
 def probe(scratch, inp):
     """What ffprobe says about a file: duration, picture size and frame rate, and whether it has sound."""
     import json
-    done = subprocess.run(sandbox_prefix(scratch) + [
+    done = subprocess.run(boxed(scratch, [
         "ffprobe", "-v", "error", "-show_entries",
         "format=duration:stream=codec_type,width,height,avg_frame_rate:stream_tags=rotate:stream_side_data=rotation",
-        "-of", "json", inp],
+        "-of", "json", inp]),
         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     try:
         data = json.loads(done.stdout or "{}")
@@ -1636,8 +1683,8 @@ def file_details(path):
         return {"supported": False}
     scratch = Path(tempfile.mkdtemp(prefix="arka-convert-"))
     try:
-        done = subprocess.run(sandbox_prefix(scratch) + [sys.executable, "-I", os.path.realpath(__file__),
-                              "--details-worker", str(src)], stdin=subprocess.DEVNULL, capture_output=True,
+        done = subprocess.run(boxed(scratch, [sys.executable, "-I", os.path.realpath(__file__),
+                              "--details-worker", str(src)]), stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, timeout=60)
         try:
             return json.loads(done.stdout)
@@ -1674,14 +1721,14 @@ def read_text(scratch, src, kind):
     scanned one (no text in it) is read page by page with OCR."""
     out = scratch / "text.txt"
     if kind == "pdf":
-        info = subprocess.run(sandbox_prefix(scratch) + ["pdfinfo", str(src)], stdin=subprocess.DEVNULL,
+        info = subprocess.run(boxed(scratch, ["pdfinfo", str(src)]), stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=60).stdout
         import re
         m = re.search(r"^Pages:\s+(\d+)", info, re.M)
         count = int(m.group(1)) if m else 0
         if count > 200:
             raise RuntimeError(f"it has {count} pages; text recognition reads up to 200 at a time")
-        done = subprocess.run(sandbox_prefix(scratch) + ["pdftotext", "-layout", str(src), "-"],
+        done = subprocess.run(boxed(scratch, ["pdftotext", "-layout", str(src), "-"]),
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
         # Real text on at least half the pages (pdftotext ends each page with a form feed), not a
         # footer over scanned pages, is copied out as it is.

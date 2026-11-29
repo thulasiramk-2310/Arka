@@ -425,11 +425,96 @@ class ArkaConvertTest(unittest.TestCase):
         scratch.mkdir()
         target = self.dir / "outside.txt"
         prefix = mod.sandbox_prefix(scratch)
-        boxed = subprocess.run(prefix + ["sh", "-c", f"echo x > '{target}'"], capture_output=True)
-        self.assertNotEqual(boxed.returncode, 0)
+        # /tmp is an empty one of the sandbox's own, so this may "work" there; nothing reaches the real file.
+        subprocess.run(prefix + ["sh", "-c", f"echo x > '{target}'"], capture_output=True)
         self.assertFalse(target.exists())
+        read_only = subprocess.run(prefix + ["sh", "-c", "echo x > /usr/arka-sandbox-test"], capture_output=True)
+        self.assertNotEqual(read_only.returncode, 0, "the system is read-only")
         ok = subprocess.run(prefix + ["sh", "-c", f"echo x > '{scratch}/inside.txt'"], capture_output=True)
         self.assertEqual(ok.returncode, 0)
+
+    def test_sandbox_cannot_read_the_home_folder_except_the_input(self):
+        if not shutil.which("bwrap"):
+            msg = "bubblewrap is not installed"
+            if os.environ.get("CI"):
+                self.fail(msg)
+            self.skipTest(msg)
+        mod = load_script()
+        home = os.path.realpath(Path.home())
+        if not any(home == d or home.startswith(d + "/") for d in mod.USER_DATA_DIRS):
+            self.skipTest(f"the home folder {home} is not under a place the sandbox hides")
+        # A real folder inside the real home, laid out like a conversion: input, a secret beside it, scratch.
+        folder = Path(tempfile.mkdtemp(prefix="arka-sandbox-test-", dir=home))
+        outside = Path(tempfile.mkdtemp(prefix="arka-sandbox-test-"))  # in the real /tmp
+        try:
+            (folder / "secret.txt").write_text("ssh-key\n")
+            (folder / "input.txt").write_text("the input\n")
+            (outside / "other-app.txt").write_text("someone else's file\n")
+            scratch = folder / ".arka-convert-x"
+            scratch.mkdir()
+            link = scratch.parent / "link-to-input.txt"
+            link.symlink_to(folder / "input.txt")
+
+            def box(cmd):
+                return subprocess.run(mod.boxed(scratch, cmd), capture_output=True, text=True)
+
+            # Control: outside the sandbox all of them can be read.
+            self.assertEqual((folder / "secret.txt").read_text(), "ssh-key\n")
+            # (Hidden files are read through `sh -c`: a path given as an argument is an input and is added back.)
+            gone = box(["sh", "-c", f"cat '{folder / 'secret.txt'}'"])
+            self.assertNotEqual(gone.returncode, 0)
+            self.assertNotIn("ssh-key", gone.stdout)
+            listing = box(["sh", "-c", f"ls -A '{folder}'"]).stdout
+            self.assertNotIn("secret.txt", listing, "the neighbours are not listed")
+            self.assertNotEqual(box(["sh", "-c", f"cat '{outside / 'other-app.txt'}'"]).returncode, 0, "/tmp is empty too")
+            # The input named on the command line is readable, read-only, and its neighbour is not.
+            ok = box(["cat", str(folder / "input.txt")])
+            self.assertEqual((ok.returncode, ok.stdout), (0, "the input\n"), ok.stderr)
+            self.assertNotEqual(box(["sh", "-c", 'echo x >> "$0"', str(folder / "input.txt")]).returncode, 0,
+                                "the input is read-only")
+            self.assertEqual((folder / "input.txt").read_text(), "the input\n")
+            # A link to the input works, and does not open its neighbours.
+            via_link = box(["cat", str(link)])
+            self.assertEqual((via_link.returncode, via_link.stdout), (0, "the input\n"), via_link.stderr)
+            self.assertNotEqual(box(["sh", "-c", f"cat '{folder / 'secret.txt'}'"]).returncode, 0)
+            # Scratch is writable and what is written is visible outside.
+            self.assertEqual(box(["sh", "-c", f"echo made > '{scratch}/out.txt'"]).returncode, 0)
+            self.assertEqual((scratch / "out.txt").read_text(), "made\n")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+            shutil.rmtree(outside, ignore_errors=True)
+
+    def test_files_named_in_a_command_are_the_only_ones_added_back(self):
+        mod = load_script()
+        scratch = self.dir / "scratch"
+        scratch.mkdir()
+        src = self.dir / "in.txt"
+        src.write_text("x")
+        (scratch / "work.txt").write_text("y")
+        got = mod.files_in(scratch, ["tool", "-i", str(src), "-", "--flag=" + str(src), "work.txt",
+                                     "/usr/bin/env", "missing.txt", str(self.dir)])
+        self.assertEqual(got, [(str(src), os.path.realpath(src))])
+
+    def test_conversions_work_on_a_file_in_the_home_folder(self):
+        """The tools only see the one file they are given (everything else under home is hidden); a file
+        and a link to it, in a folder of the real home, must still convert."""
+        if not any(os.path.realpath(Path.home()).startswith(d + "/") for d in load_script().USER_DATA_DIRS):
+            self.skipTest("the home folder is not under a place the sandbox hides")
+        folder = Path(tempfile.mkdtemp(prefix="arka-home-conv-", dir=Path.home()))
+        try:
+            from PIL import Image
+            Image.new("RGB", (64, 48), (200, 30, 30)).save(folder / "pic.png")
+            (folder / "link.png").symlink_to(folder / "pic.png")
+            (folder / "other.txt").write_text("not given")
+            for fmt in ("jpg", "pdf", "webp"):
+                with self.subTest(fmt=fmt):
+                    r = convert(fmt, str(folder / "pic.png"))
+                    self.assertEqual(r.returncode, 0, r.stderr)
+            r = convert("jpg", str(folder / "link.png"))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(any(p.suffix == ".jpg" for p in folder.iterdir()))
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
 
     def noisy(self, name, fmt, size=(1600, 1200)):
         from PIL import Image
