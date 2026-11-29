@@ -160,6 +160,7 @@ COPY arka-pulse/org.arka.pulse.conf /etc/dbus-1/system.d/org.arka.pulse.conf
 COPY arka-pulse/org.arka.pulse.service /usr/share/dbus-1/system-services/org.arka.pulse.service
 COPY docs/RELIABILITY-ARKA-PULSE.md /usr/share/doc/arkaos/RELIABILITY-ARKA-PULSE.md
 COPY firefox-policies.json /usr/lib64/firefox/distribution/policies.json
+COPY networkmanager/30-arkaos-no-dhcp-hostname.conf /usr/lib/NetworkManager/conf.d/30-arkaos-no-dhcp-hostname.conf
 
 FROM scratch AS bins
 COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/arkad /usr/bin/arkad

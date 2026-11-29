@@ -1,6 +1,7 @@
 """arka-network-settings call order, failure paths and policy, using fake commands; never touches the host."""
 import os
 from pathlib import Path
+import configparser
 import re
 import shutil
 import subprocess
@@ -332,6 +333,21 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(exec_path, [copy.group(1)])
         self.assertEqual(action.find("description").text, "Change how this computer behaves on the network")
         self.assertEqual(action.find("message").text, "Changing this network setting needs an administrator password.")
+
+
+class DhcpHostnameConfTest(unittest.TestCase):
+    def test_the_computer_name_is_not_sent_to_dhcp_servers(self):
+        path = ROOT / "networkmanager/30-arkaos-no-dhcp-hostname.conf"
+        conf = configparser.ConfigParser(interpolation=None)
+        conf.optionxform = str
+        conf.read_string(path.read_text())
+        # NetworkManager reads a [connection] section as the default for connections whose own value is
+        # "default"; 0 is false (NMTernary), and a connection that sets the value itself keeps its own.
+        self.assertEqual(conf.sections(), ["connection"])
+        self.assertEqual(dict(conf["connection"]), {"ipv4.dhcp-send-hostname": "0", "ipv6.dhcp-send-hostname": "0"})
+        copy = re.search(r"^COPY networkmanager/30-arkaos-no-dhcp-hostname\.conf (\S+)$", (ROOT / "Containerfile").read_text(), re.M)
+        self.assertEqual(copy.group(1), "/usr/lib/NetworkManager/conf.d/30-arkaos-no-dhcp-hostname.conf")
+        self.assertTrue(path.read_text().startswith("# ArkaOS:"), "says why, first")
 
 
 if __name__ == "__main__":
