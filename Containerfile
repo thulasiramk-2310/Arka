@@ -686,6 +686,10 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
 # Git, offered next to VARA in setup's Advanced options.
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
     dnf install --setopt=keepcache=True -y -q git-core
+# distrobox: development tools in a container of any distribution, next to the
+# toolbox that the big install above already brings. A late layer so the KDE layers stay cached.
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
+    dnf install --setopt=keepcache=True --setopt=install_weak_deps=False -y -q distrobox
 COPY --from=files / /
 # Session lock screen (Meta+L): the ArkaOS clock placement. The script stops the build if Plasma's file changed.
 COPY lockscreen/arka-lockscreen-patch.py /tmp/arka-lockscreen-patch.py
