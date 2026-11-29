@@ -34,8 +34,8 @@ user account are not isolated from each other by this mechanism.
 ## Browser boundary
 
 The Firefox wrapper constructs a bubblewrap filesystem with read-only system
-files, limited `/etc`, temporary home directories and writable Downloads.
-Downloads symlinks are rejected. The inherited environment is cleared; only
+files, limited `/etc`, temporary home directories and writable Downloads and profile folder
+(`~/.local/share/arka-firefox`; not bound with `--forget`). Symlinks for either are rejected. The inherited environment is cleared; only
 locale, home, path and Wayland runtime variables are explicitly restored. API
 keys and arbitrary launcher environment variables are not passed to the browser.
 Environment-based proxy settings must instead be configured in the browser.

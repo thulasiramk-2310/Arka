@@ -3,15 +3,22 @@
 # This file IS /usr/bin/firefox in the deployed image.
 #
 # Usage:
-#   firefox [args]      — launch Firefox in the sandbox
+#   firefox [args]      — launch Firefox in the sandbox; bookmarks, logins, history
+#                         and extensions are kept in ~/.local/share/arka-firefox
+#   firefox --forget [args]   — same, but nothing is kept: the profile and cache live
+#                         in the sandbox's tmpfs and are gone when Firefox exits.
+#                         It never hands over to a running window (--no-remote).
+#                         Can come before --shell.
 #   firefox --shell     — open bash in the IDENTICAL sandbox (isolation testing)
 #   firefox --shell -c 'cmd'  — run cmd in the identical sandbox non-interactively
 #   firefox --portal-check    — in the identical sandbox, check that a file dialog
 #                               request reaches the desktop portal (PASS or FAIL)
 #
 # Isolation model:
-#   - /home entirely hidden (tmpfs); ~/Downloads re-exposed via bind, and files
-#     you pick in the file dialog appear through the document portal
+#   - /home entirely hidden (tmpfs); ~/Downloads and the profile folder
+#     ~/.local/share/arka-firefox (bound at ~/.config/mozilla, where Firefox 147+ keeps profiles; not bound with --forget)
+#     re-exposed via bind, and files you pick in the file dialog appear through
+#     the document portal
 #   - /etc allowlisted: resolv.conf, ssl, pki, fonts, localtime, nsswitch — no
 #     NM profiles, no arkad config, no machine-id
 #   - /run: tmpfs. The host session D-Bus socket is never bound and the system
@@ -41,6 +48,25 @@ mkdir -p -- "$DOWNLOADS"
 [[ "$(realpath -e -- "$DOWNLOADS")" = "$(realpath -e -- "$HOME")/Downloads" ]] || {
     echo 'Downloads resolves outside its expected directory' >&2; exit 1;
 }
+# The browser profile. Same checks as Downloads: a link here could expose any folder.
+FORGET=0
+if [[ "${1:-}" == "--forget" ]]; then
+    FORGET=1
+    shift
+fi
+PROFILE_ARGS=()
+if (( ! FORGET )); then
+    PROFILE="$HOME/.local/share/arka-firefox"
+    [[ ! -L "$PROFILE" ]] || { echo 'The Firefox profile folder must be a real directory, not a symlink' >&2; exit 1; }
+    mkdir -p -- "$HOME/.local/share"
+    [[ -d "$PROFILE" ]] || mkdir -m 0700 -- "$PROFILE"
+    [[ -O "$PROFILE" ]] || { echo 'The Firefox profile folder belongs to another user' >&2; exit 1; }
+    [[ "$(realpath -e -- "$PROFILE")" = "$(realpath -e -- "$HOME")/.local/share/arka-firefox" ]] || {
+        echo 'The Firefox profile folder resolves outside its expected directory' >&2; exit 1;
+    }
+    chmod 0700 -- "$PROFILE"
+    PROFILE_ARGS=(--bind "$PROFILE" "$HOME/.config/mozilla")
+fi
 WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
 [[ "$WAYLAND_DISPLAY" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] || {
     echo 'Unsupported Wayland socket name' >&2; exit 1;
@@ -272,11 +298,12 @@ BWRAP_ARGS=(
     --setenv XDG_RUNTIME_DIR /run/user/"${UID}"
     --setenv WAYLAND_DISPLAY "${WAYLAND_DISPLAY:-wayland-0}"
     --setenv MOZ_ENABLE_WAYLAND 1
-    # Home isolation: tmpfs hides all of /home, then re-expose Downloads only
+    # Home isolation: tmpfs hides all of /home, then re-expose Downloads and the profile only
     --tmpfs /home
     --tmpfs /root
     --dir "$HOME"
     --bind  "${DOWNLOADS}" "${DOWNLOADS}"
+    "${PROFILE_ARGS[@]}"
     --chdir "$HOME"
     # Namespace isolation
     --unshare-pid
@@ -317,4 +344,10 @@ if [[ "${1:-}" == "--shell" ]]; then
     exit
 fi
 
-launch "${BROWSER}" "$@"
+# A forgetting window must not hand its pages to a running window, whose
+# profile is kept: that profile has the same path inside every sandbox.
+if (( FORGET )); then
+    launch "${BROWSER}" --no-remote "$@"
+else
+    launch "${BROWSER}" "$@"
+fi
