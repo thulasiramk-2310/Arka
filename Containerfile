@@ -161,6 +161,10 @@ COPY arka-pulse/org.arka.pulse.service /usr/share/dbus-1/system-services/org.ark
 COPY docs/RELIABILITY-ARKA-PULSE.md /usr/share/doc/arkaos/RELIABILITY-ARKA-PULSE.md
 COPY firefox-policies.json /usr/lib64/firefox/distribution/policies.json
 COPY networkmanager/30-arkaos-no-dhcp-hostname.conf /usr/lib/NetworkManager/conf.d/30-arkaos-no-dhcp-hostname.conf
+COPY flathub/flathub.flatpakrepo /usr/share/arkaos/flathub.flatpakrepo
+COPY flathub/flathub.sha256 /usr/share/arkaos/flathub.sha256
+COPY flathub/arka-flathub-setup /usr/libexec/arka-flathub-setup
+COPY systemd/arka-flathub.service /usr/lib/systemd/user/arka-flathub.service
 
 FROM scratch AS bins
 COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/arkad /usr/bin/arkad
@@ -691,6 +695,10 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
     dnf install --setopt=keepcache=True --setopt=install_weak_deps=False -y -q distrobox
 COPY --from=files / /
+# Flathub's remote list is shipped in the image, pinned by sha256 (flathub/), and added to each
+# account's Flatpak remotes at first login by the user unit enabled here. Works offline.
+RUN cd /usr/share/arkaos && sha256sum -c flathub.sha256 && \
+    systemctl --global enable arka-flathub.service
 # Session lock screen (Meta+L): the ArkaOS clock placement. The script stops the build if Plasma's file changed.
 COPY lockscreen/arka-lockscreen-patch.py /tmp/arka-lockscreen-patch.py
 RUN python3 /tmp/arka-lockscreen-patch.py && rm /tmp/arka-lockscreen-patch.py

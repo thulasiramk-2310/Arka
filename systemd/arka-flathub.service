@@ -1,0 +1,10 @@
+[Unit]
+Description=Add Flathub to this account's Flatpak remotes
+ConditionPathExists=!%S/arkaos/flathub-added
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/arka-flathub-setup
+
+[Install]
+WantedBy=default.target
