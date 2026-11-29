@@ -371,7 +371,7 @@ exactly that: we haven't tried it.
   merge conflicts, a fix for undo, and a redesigned Hub). The older v0.4.4 build was tested in a VM
   (2026-10-20). v0.4.5 passed VARA's tests on Linux, macOS and Windows and a Hub and merge test on
   its published files on 2026-11-03, but has not yet been booted in ArkaOS. Not yet on hardware.
-- **Toolbx.** Toolbx gives you a Fedora container for command-line tools; it shares your home folder and is not a sandbox. Added to the image, not yet tested in a VM.
+- **Toolbx.** Toolbx gives you a Fedora container for command-line tools; it shares your home folder and is not a sandbox. Creating a container, running commands in it, `dnf install` inside it and the shared home folder were tested in a VM on 2026-11-29. Not yet on hardware.
 
 Still a developer preview: the installer is new and VM-tested only, we have one
 hardware data point, and the known rough edges are in the release validation notes and the field notes.
@@ -396,8 +396,11 @@ see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 There is no single gatekeeper. These are three separate pieces.
 
 **The browser has a restricted view of the filesystem.** The wrapper hides your
-real home, except `~/Downloads`, which the browser can read and write. It
-exposes a short list of system files plus the Wayland and audio sockets. Audio
+real home, except `~/Downloads` and its own profile folder
+`~/.local/share/arka-firefox` (bookmarks, logins, history and extensions are kept
+there), which the browser can read and write. "New window that forgets when
+closed" in Firefox's menu binds no profile folder, so that window keeps no
+bookmarks, logins or history (files it downloads still go to `~/Downloads`). It exposes a short list of system files plus the Wayland and audio sockets. Audio
 access can include microphone recording. The session D-Bus is hidden. Our
 earlier isolation checks are in [PHASE4-SANDBOX.md](PHASE4-SANDBOX.md). Each
 release still needs to be tested again.
@@ -530,6 +533,7 @@ scripts/                 QA harnesses, make-disk.sh, make-iso.sh, flash-usb.sh
 | [Testing](docs/TESTING.md) | how we verify, the QA scripts, budgets |
 | [Installation](docs/INSTALLATION-ARCHITECTURE.md) | VM image, USB image and installer ISO (partly out of date) |
 | [Threat model](docs/THREAT-MODEL.md) | what ArkaOS does and does not protect against |
+| [Installing software](docs/INSTALLING-SOFTWARE.md) | App Library, toolbox and distrobox, and what is not included yet |
 | [Design System](arka-design-system/README.md) | tokens, typography, motion, components |
 | [Release Notes](docs/RELEASE-NOTES-DP1.md) | what DP1 has, what is known to be incomplete |
 

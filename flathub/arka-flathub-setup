@@ -1,0 +1,16 @@
+#!/bin/sh
+# ArkaOS: add Flathub as this user's Flatpak remote, from the list shipped in the
+# image (no download), so Discover and the App Library can show Flathub's apps.
+# Runs once per account (arka-flathub.service skips it once the stamp exists), so
+# a user who later removes the remote does not get it back at the next login.
+# A failure is reported but never fails the login; no stamp is written, so the
+# next login tries again (the App Library also adds the remote when it opens).
+repo=${ARKA_FLATHUB_REPO:-/usr/share/arkaos/flathub.flatpakrepo}
+stamp=${XDG_STATE_HOME:-$HOME/.local/state}/arkaos/flathub-added
+[ -f "$repo" ] || { echo "arka-flathub-setup: $repo is missing" >&2; exit 0; }
+if flatpak remote-add --user --if-not-exists flathub "$repo"; then
+    mkdir -p "${stamp%/*}" && : > "$stamp"
+else
+    echo "arka-flathub-setup: could not add Flathub" >&2
+fi
+exit 0

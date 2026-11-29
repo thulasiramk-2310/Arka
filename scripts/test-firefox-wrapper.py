@@ -31,6 +31,19 @@ def same_launch(args):
     return [re.sub(r'proxy-\d+$', 'proxy-PID', a) for a in args]
 
 
+def PROFILE_REL(home):
+    return home / '.local' / 'share' / 'arka-firefox'
+
+
+def real_bwrap_works():
+    """The tests that run the real bubblewrap need user namespaces and the system folders the wrapper binds."""
+    try:
+        return subprocess.run(['bwrap', '--ro-bind', '/usr', '/usr', '--ro-bind', '/lib', '/lib', '--ro-bind', '/lib64', '/lib64',
+                               '--ro-bind', '/bin', '/bin', '/bin/true'], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 class WrapperTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='arka-browser-test-')
@@ -120,6 +133,51 @@ print(json.dumps(args))
         (self.home / 'Downloads').symlink_to(outside, target_is_directory=True)
         self.assertNotEqual(self.run_wrapper().returncode, 0)
 
+    def test_the_profile_is_one_folder_bound_at_mozilla_and_forget_binds_nothing(self):
+        args = json.loads(self.run_wrapper().stdout)
+        profile = PROFILE_REL(self.home)
+        self.assertIn((str(profile), str(self.home / '.config' / 'mozilla')), self.binds(args))
+        self.assertEqual(stat.S_IMODE(profile.stat().st_mode), 0o700)
+        self.assertNotIn('--no-remote', args)
+        forget = json.loads(self.run_wrapper('--forget', 'https://example.invalid/').stdout)
+        self.assertEqual(self.binds(forget), [(str(self.home / 'Downloads'),) * 2])
+        self.assertEqual(forget[-3:], ['/usr/bin/firefox-unwrapped', '--no-remote', 'https://example.invalid/'])
+        self.assertFalse(any('arka-firefox' in a for a in forget))
+
+    def test_forget_also_works_in_front_of_shell(self):
+        args = json.loads(self.run_wrapper('--forget', '--shell', '-c', 'true').stdout)
+        self.assertEqual(self.binds(args), [(str(self.home / 'Downloads'),) * 2])
+        self.assertEqual(args[-3:], ['/bin/bash', '-c', 'true'])
+
+    def test_a_profile_folder_that_is_a_symlink_is_refused(self):
+        for target in [self.home, self.root / 'outside']:
+            target.mkdir(exist_ok=True)
+            share = self.home / '.local' / 'share'
+            share.mkdir(parents=True, exist_ok=True)
+            link = share / 'arka-firefox'
+            link.symlink_to(target, target_is_directory=True)
+            result = self.run_wrapper()
+            self.assertNotEqual(result.returncode, 0, target)
+            self.assertIn('symlink', result.stderr)
+            self.assertEqual(result.stdout, '')
+            link.unlink()
+
+    def test_a_parent_folder_that_points_outside_the_home_is_refused(self):
+        outside = self.root / 'outside'
+        outside.mkdir()
+        (self.home / '.local').symlink_to(outside, target_is_directory=True)
+        result = self.run_wrapper()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('outside', result.stderr)
+        self.assertEqual(result.stdout, '')
+
+    def test_a_loose_profile_folder_is_made_private(self):
+        profile = PROFILE_REL(self.home)
+        profile.mkdir(parents=True, mode=0o755)
+        profile.chmod(0o755)
+        self.assertEqual(self.run_wrapper().returncode, 0)
+        self.assertEqual(stat.S_IMODE(profile.stat().st_mode), 0o700)
+
     def test_socket_path_cannot_request_arbitrary_host_binds(self):
         for name in ['../../other', '/tmp/socket', '..', '']:
             if not name:
@@ -137,7 +195,7 @@ print(json.dumps(args))
         url = 'https://example.invalid/;touch /tmp/never-run'
         args = json.loads(self.run_wrapper(url).stdout)
         self.assertEqual(args[-1], url)
-        self.assertEqual(self.binds(args), [(str(self.home / 'Downloads'),) * 2])
+        self.assertEqual(self.binds(args), [(str(self.home / 'Downloads'),) * 2, (str(PROFILE_REL(self.home)), str(self.home / '.config' / 'mozilla'))])
 
     def test_host_buses_are_never_bound_and_the_namespaces_stay(self):
         runtime = f'/run/user/{os.getuid()}'
@@ -231,6 +289,61 @@ print(json.dumps(args))
         policies = json.loads((REPO / 'firefox-policies.json').read_text())['policies']
         self.assertEqual(policies['Preferences']['widget.use-xdg-desktop-portal.file-picker'],
                          {'Value': 1, 'Status': 'default'})
+
+
+@unittest.skipUnless(real_bwrap_works(), 'bubblewrap cannot run here')
+class RealSandboxTests(unittest.TestCase):
+    """The wrapper with the real bubblewrap: what a browser inside would see and keep."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='arka-browser-real-')
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name) / 'home'
+        self.home.mkdir()
+        (self.home / 'secret.txt').write_text('synthetic-secret')
+        self.env = dict(os.environ, HOME=str(self.home), WAYLAND_DISPLAY='wayland-0',
+                        DBUS_SESSION_BUS_ADDRESS='', XDG_RUNTIME_DIR='/nonexistent')
+
+    def sandbox(self, script, *flags):
+        # The portal proxy is not needed here and would use the real session bus.
+        env = dict(self.env, PATH='/usr/bin:/bin')
+        wrapper = Path(os.environ.get('ARKA_BROWSER_WRAPPER_SOURCE', REPO / 'arkaos-firefox'))
+        text = wrapper.read_text().replace('[[ -x /usr/bin/xdg-dbus-proxy && -S "$HOST_BUS" ]] || return 0', 'return 0')
+        script_path = Path(self.temp.name) / 'wrapper'
+        script_path.write_text(text)
+        return subprocess.run(['bash', str(script_path), *flags, '--shell', '-c', script], env=env,
+                              capture_output=True, text=True, timeout=20)
+
+    def profile(self):
+        return PROFILE_REL(self.home)
+
+    def test_the_profile_survives_two_launches_and_is_private(self):
+        first = self.sandbox('echo bookmark > ~/.config/mozilla/places.sqlite')
+        self.assertEqual(first.returncode, 0, first.stderr)
+        second = self.sandbox('cat ~/.config/mozilla/places.sqlite')
+        self.assertEqual(second.stdout.strip(), 'bookmark', second.stderr)
+        self.assertEqual((self.profile() / 'places.sqlite').read_text().strip(), 'bookmark')
+        self.assertEqual(stat.S_IMODE(self.profile().stat().st_mode), 0o700)
+
+    def test_the_rest_of_the_home_stays_hidden(self):
+        result = self.sandbox('cat ~/secret.txt; ls -A ~')
+        self.assertNotIn('synthetic-secret', result.stdout)
+        self.assertEqual(sorted(result.stdout.split()), ['.config', 'Downloads'])
+
+    def test_forget_keeps_nothing_even_in_the_cache(self):
+        result = self.sandbox('mkdir -p ~/.config/mozilla ~/.cache/mozilla; echo x > ~/.config/mozilla/places.sqlite; mkdir -p ~/.cache/mozilla; echo x > ~/.cache/mozilla/c; cat ~/.config/mozilla/places.sqlite', '--forget')
+        self.assertEqual(result.stdout.strip(), 'x', result.stderr)
+        self.assertEqual(sorted(p.name for p in self.home.iterdir()), ['Downloads', 'secret.txt'])
+        self.assertFalse(self.profile().exists())
+        again = self.sandbox('ls -A ~/.config/mozilla ~/.cache 2>&1', '--forget')
+        self.assertNotIn('places.sqlite', again.stdout)
+
+    def test_a_profile_link_to_the_home_is_refused_before_anything_runs(self):
+        (self.home / '.local' / 'share').mkdir(parents=True)
+        self.profile().symlink_to(self.home, target_is_directory=True)
+        result = self.sandbox('cat ~/.config/mozilla/secret.txt')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('synthetic-secret', result.stdout)
 
 
 if __name__ == '__main__':

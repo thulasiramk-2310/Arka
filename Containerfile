@@ -115,6 +115,8 @@ COPY systemd/arka-dns-after-clock.service /usr/lib/systemd/system/arka-dns-after
 COPY tmpfiles/arkaos-arkasetup.conf /usr/lib/tmpfiles.d/arkaos-arkasetup.conf
 COPY systemd/greenboot-healthcheck.service.d/10-arkaos-stale-trigger.conf /usr/lib/systemd/system/greenboot-healthcheck.service.d/10-arkaos-stale-trigger.conf
 COPY systemd/greenboot-set-rollback-trigger.service.d/10-arkaos-stop-at-shutdown.conf /usr/lib/systemd/system/greenboot-set-rollback-trigger.service.d/10-arkaos-stop-at-shutdown.conf
+# Required health check: sddm, arkad and firewalld must be running, or this boot fails and greenboot rolls back.
+COPY greenboot/40-arkaos-services.sh /usr/lib/greenboot/check/required.d/40-arkaos-services.sh
 COPY arka-apply-look /usr/libexec/arka-apply-look
 COPY convert/arka-convert /usr/bin/arka-convert
 COPY apps/arka-install /usr/bin/arka
@@ -151,6 +153,9 @@ COPY plasma-style/panel /usr/share/plasma/desktoptheme/arkaos-dark
 COPY plasma-style/panel /usr/share/plasma/desktoptheme/arkaos-light
 COPY arkad/org.arka.arkad.policy /usr/share/polkit-1/actions/org.arka.arkad.policy
 COPY arkaos-firefox /usr/bin/firefox-sandbox
+# Replaces the Firefox package's launcher at the same path (this stage is copied over the image after the
+# package is installed, so ours wins) to add "New window that forgets when closed".
+COPY desktop-overrides/org.mozilla.firefox.desktop /usr/share/applications/org.mozilla.firefox.desktop
 COPY arkad/arkad.service /usr/lib/systemd/system/arkad.service
 COPY arkad/arkad.toml /etc/arkad/arkad.toml
 COPY arkad/org.arka.arkad.conf /etc/dbus-1/system.d/org.arka.arkad.conf
@@ -159,8 +164,13 @@ COPY arka-pulse/arka-pulsed.service /usr/lib/systemd/system/arka-pulsed.service
 COPY arka-pulse/org.arka.pulse.conf /etc/dbus-1/system.d/org.arka.pulse.conf
 COPY arka-pulse/org.arka.pulse.service /usr/share/dbus-1/system-services/org.arka.pulse.service
 COPY docs/RELIABILITY-ARKA-PULSE.md /usr/share/doc/arkaos/RELIABILITY-ARKA-PULSE.md
+COPY docs/INSTALLING-SOFTWARE.md /usr/share/doc/arkaos/INSTALLING-SOFTWARE.md
 COPY firefox-policies.json /usr/lib64/firefox/distribution/policies.json
 COPY networkmanager/30-arkaos-no-dhcp-hostname.conf /usr/lib/NetworkManager/conf.d/30-arkaos-no-dhcp-hostname.conf
+COPY flathub/flathub.flatpakrepo /usr/share/arkaos/flathub.flatpakrepo
+COPY flathub/flathub.sha256 /usr/share/arkaos/flathub.sha256
+COPY flathub/arka-flathub-setup /usr/libexec/arka-flathub-setup
+COPY systemd/arka-flathub.service /usr/lib/systemd/user/arka-flathub.service
 
 FROM scratch AS bins
 COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/arkad /usr/bin/arkad
@@ -686,13 +696,21 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
 # Git, offered next to VARA in setup's Advanced options.
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
     dnf install --setopt=keepcache=True -y -q git-core
+# distrobox: development tools in a container of any distribution, next to the
+# toolbox that the big install above already brings. A late layer so the KDE layers stay cached.
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
+    dnf install --setopt=keepcache=True --setopt=install_weak_deps=False -y -q distrobox
 COPY --from=files / /
+# Flathub's remote list is shipped in the image, pinned by sha256 (flathub/), and added to each
+# account's Flatpak remotes at first login by the user unit enabled here. Works offline.
+RUN cd /usr/share/arkaos && sha256sum -c flathub.sha256 && \
+    systemctl --global enable arka-flathub.service
 # Session lock screen (Meta+L): the ArkaOS clock placement. The script stops the build if Plasma's file changed.
 COPY lockscreen/arka-lockscreen-patch.py /tmp/arka-lockscreen-patch.py
 RUN python3 /tmp/arka-lockscreen-patch.py && rm /tmp/arka-lockscreen-patch.py
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=arkaos/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=arkaos' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/libexec/arka-network-settings /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
+    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/lib/greenboot/check/required.d/40-arkaos-services.sh /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/libexec/arka-network-settings /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/bin/bootc upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-arkaos-no-auto-reboot.conf && \

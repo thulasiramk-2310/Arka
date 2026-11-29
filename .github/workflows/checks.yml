@@ -31,6 +31,11 @@ on:
       - "scripts/test-wheel-formats.py"
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
+      - "flathub/**"
+      - "systemd/arka-flathub.service"
+      - "scripts/test-flathub-setup.py"
+      - "greenboot/**"
+      - "scripts/test-greenboot-check.py"
       - "scripts/qml/**"
   pull_request:
     paths:
@@ -62,6 +67,11 @@ on:
       - "scripts/test-wheel-formats.py"
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
+      - "flathub/**"
+      - "systemd/arka-flathub.service"
+      - "scripts/test-flathub-setup.py"
+      - "greenboot/**"
+      - "scripts/test-greenboot-check.py"
       - "scripts/qml/**"
   workflow_dispatch:
 
@@ -74,7 +84,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check shell helpers
-        run: shellcheck arkaos-oobe-apply arka-plasma-firstrun arkaos-firefox arkaos-firstboot scripts/flash-usb.sh arka-network-settings
+        run: shellcheck arkaos-oobe-apply arka-plasma-firstrun arkaos-firefox arkaos-firstboot scripts/flash-usb.sh arka-network-settings flathub/arka-flathub-setup
       - name: Check first-run shell syntax
         run: bash -n arkaos-oobe-apply && bash -n arkaos-firstboot && bash -n arkaos-settings && bash -n arka-network-settings
       - name: Test setup with isolated accounts and paths
@@ -87,6 +97,10 @@ jobs:
         run: python3 scripts/test-wheel-formats.py
       - name: Test the boot counter's failure paths with fake commands
         run: sh -n arka-arm-boot-counter && python3 scripts/test-arm-boot-counter.py
+      - name: Test the Flathub first-login setup with a fake flatpak
+        run: sh -n flathub/arka-flathub-setup && python3 scripts/test-flathub-setup.py
+      - name: Test the greenboot service check with fake systemctl and sleep
+        run: bash -n greenboot/40-arkaos-services.sh && shellcheck greenboot/40-arkaos-services.sh && python3 scripts/test-greenboot-check.py
       - name: Test the network settings helper's call order and failure paths with fake commands
         run: python3 scripts/test-network-settings.py
       - name: Test arka install (permission wording and the app list)
