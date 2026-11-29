@@ -82,7 +82,7 @@ auditable and boring on purpose. Config: `/etc/arkad/arkad.toml`
 Home is a tmpfs (real home invisible), /etc is an allowlist (no NetworkManager
 creds, no arkad config, no machine-id), /run is a tmpfs (the host session and
 system buses are not bound; a filtering proxy gives the browser only the file
-chooser), ~/Downloads is re-exposed rw, and files you have picked in
+chooser), ~/Downloads and the profile folder ~/.local/share/arka-firefox (at ~/.config/mozilla; not bound with `firefox --forget`) are re-exposed rw, and files you have picked in
 the file dialog arrive through the document portal. Wayland and audio sockets are passed through;
 direct audio-server access includes recording capability. The wrapper ships
 in the system image, but administrators and other browser installations can

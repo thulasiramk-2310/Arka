@@ -396,8 +396,11 @@ see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 There is no single gatekeeper. These are three separate pieces.
 
 **The browser has a restricted view of the filesystem.** The wrapper hides your
-real home, except `~/Downloads`, which the browser can read and write. It
-exposes a short list of system files plus the Wayland and audio sockets. Audio
+real home, except `~/Downloads` and its own profile folder
+`~/.local/share/arka-firefox` (bookmarks, logins, history and extensions are kept
+there), which the browser can read and write. "New window that forgets when
+closed" in Firefox's menu binds no profile folder, so that window keeps no
+bookmarks, logins or history (files it downloads still go to `~/Downloads`). It exposes a short list of system files plus the Wayland and audio sockets. Audio
 access can include microphone recording. The session D-Bus is hidden. Our
 earlier isolation checks are in [PHASE4-SANDBOX.md](PHASE4-SANDBOX.md). Each
 release still needs to be tested again.

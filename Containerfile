@@ -151,6 +151,9 @@ COPY plasma-style/panel /usr/share/plasma/desktoptheme/arkaos-dark
 COPY plasma-style/panel /usr/share/plasma/desktoptheme/arkaos-light
 COPY arkad/org.arka.arkad.policy /usr/share/polkit-1/actions/org.arka.arkad.policy
 COPY arkaos-firefox /usr/bin/firefox-sandbox
+# Replaces the Firefox package's launcher at the same path (this stage is copied over the image after the
+# package is installed, so ours wins) to add "New window that forgets when closed".
+COPY desktop-overrides/org.mozilla.firefox.desktop /usr/share/applications/org.mozilla.firefox.desktop
 COPY arkad/arkad.service /usr/lib/systemd/system/arkad.service
 COPY arkad/arkad.toml /etc/arkad/arkad.toml
 COPY arkad/org.arka.arkad.conf /etc/dbus-1/system.d/org.arka.arkad.conf
