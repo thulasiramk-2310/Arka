@@ -31,7 +31,11 @@ def make_fakes(root, listing):
     log = root / "calls"
     log.touch()
     (root / "listing").write_text(listing)
-    for name, extra in (("sys", ""), ("fw", 'case "$*" in *--list-all*) cat "$TEST_LISTING";; esac')):
+    # "bus" answers like NetworkManager would after a reload: from the conf.d file, unless TEST_BUS_FIXED forces an answer.
+    bus = ('f="$ARKA_NM_CONF_DIR/90-arkaos-connectivity-check.conf"\n'
+           'if [ -n "$TEST_BUS_FIXED" ]; then echo "$TEST_BUS_FIXED"\n'
+           'elif grep -qx "enabled=false" "$f" 2>/dev/null; then echo "b false"; else echo "b true"; fi')
+    for name, extra in (("sys", ""), ("fw", 'case "$*" in *--list-all*) cat "$TEST_LISTING";; esac'), ("nm", ""), ("bus", bus)):
         p = root / name
         p.write_text(FAKE % (name, name, extra))
         p.chmod(0o755)
@@ -121,6 +125,113 @@ class NetworkSettingsTest(unittest.TestCase):
                 self.assertEqual(calls, [])
 
 
+NM_RELOAD = "nm general reload conf"
+BUS_READ = ("bus --system get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager "
+            "org.freedesktop.NetworkManager ConnectivityCheckEnabled")
+CONF_NAME = "90-arkaos-connectivity-check.conf"
+CONF_TEXT = "[connectivity]\nenabled=false\n"
+
+
+class ConnectivityCheckTest(unittest.TestCase):
+    def run_check(self, args, fail_on=None, missing=None, bus_fixed="", before=None, times=1):
+        """Runs the helper `times` times; returns (result, calls, conf text or None, conf mode or None)."""
+        with tempfile.TemporaryDirectory(prefix="arka-conn-test-") as tmp:
+            root = Path(tmp)
+            log = make_fakes(root, CLOSED)
+            confdir = root / "conf.d"
+            confdir.mkdir()
+            conf = confdir / CONF_NAME
+            if before is not None:
+                conf.write_text(before)
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("TEST_", "ARKA_"))}
+            env.update(
+                TEST_LOG=str(log), TEST_FAIL=fail_on or "", TEST_LISTING=str(root / "listing"), TEST_BUS_FIXED=bus_fixed,
+                ARKA_SYSTEMCTL=str(root / "sys"), ARKA_FIREWALL_CMD=str(root / "fw"),
+                ARKA_NMCLI=str(root / ("nothing" if missing == "nm" else "nm")),
+                ARKA_BUSCTL=str(root / ("nothing" if missing == "bus" else "bus")),
+                ARKA_NM_CONF_DIR=str(confdir), ARKA_READBACK_SECONDS="1", ARKA_MDNS_MARKER=str(root / "marker"),
+            )
+            for _ in range(times):
+                r = subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=20)
+            calls = [l.replace(str(root) + "/", "") for l in log.read_text().splitlines()]
+            leftovers = [p.name for p in confdir.iterdir() if p.name != CONF_NAME]
+            self.assertEqual(leftovers, [], "no temporary files left in the conf.d directory")
+            return r, calls, (conf.read_text() if conf.exists() else None), (conf.stat().st_mode & 0o777 if conf.exists() else None)
+
+    def test_off_writes_the_file_then_reloads_then_reads_back(self):
+        r, calls, text, mode = self.run_check(["connectivity-check", "off"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, [NM_RELOAD, BUS_READ])
+        self.assertEqual(text, CONF_TEXT)
+        self.assertEqual(mode, 0o644)
+
+    def test_on_removes_the_file_then_reloads_then_reads_back(self):
+        r, calls, text, _ = self.run_check(["connectivity-check", "on"], before=CONF_TEXT)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, [NM_RELOAD, BUS_READ])
+        self.assertIsNone(text)
+
+    def test_the_same_verb_twice_is_fine(self):
+        for verb, before in (("off", None), ("on", None), ("on", CONF_TEXT)):
+            with self.subTest(verb=verb):
+                r, calls, text, _ = self.run_check(["connectivity-check", verb], before=before, times=2)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(calls, [NM_RELOAD, BUS_READ] * 2)
+                self.assertEqual(text, CONF_TEXT if verb == "off" else None)
+
+    def test_one_reload_and_never_a_restart(self):
+        for verb in ("on", "off"):
+            _, calls, _, _ = self.run_check(["connectivity-check", verb])
+            self.assertEqual([c for c in calls if c.startswith("nm")], [NM_RELOAD])
+            self.assertFalse([c for c in calls if c.startswith("sys")])
+
+    def test_a_reading_that_disagrees_restores_the_file_and_exits_1(self):
+        # NetworkManager keeps saying "enabled" (for example a value set over D-Bus earlier overrides conf.d).
+        r, calls, text, _ = self.run_check(["connectivity-check", "off"], bus_fixed="b true")
+        self.assertEqual(r.returncode, 1)
+        self.assertIsNone(text, "the file that was not there before is gone again")
+        self.assertEqual(calls[0], NM_RELOAD)
+        self.assertEqual(calls[-1], NM_RELOAD, "reloaded again after restoring")
+        # Turning it on while NetworkManager still says "disabled": the old file comes back byte for byte.
+        old = "[connectivity]\nenabled=false\n# mine\n"
+        r, calls, text, _ = self.run_check(["connectivity-check", "on"], bus_fixed="b false", before=old)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(text, old)
+        self.assertEqual(calls[-1], NM_RELOAD)
+
+    def test_an_unreadable_answer_counts_as_a_mismatch(self):
+        for bus_fixed in ("garbage", "b  false", "u 0"):
+            with self.subTest(bus_fixed=bus_fixed):
+                r, _, text, _ = self.run_check(["connectivity-check", "off"], bus_fixed=bus_fixed)
+                self.assertEqual(r.returncode, 1)
+                self.assertIsNone(text)
+
+    def test_each_failing_command_exits_1_and_leaves_no_file_behind(self):
+        for verb in ("off", "on"):
+            for failing in (NM_RELOAD, BUS_READ):
+                with self.subTest(verb=verb, failing=failing):
+                    r, _, text, _ = self.run_check(["connectivity-check", verb], fail_on=failing, before=None if verb == "off" else CONF_TEXT)
+                    self.assertEqual(r.returncode, 1)
+                    self.assertEqual(text, None if verb == "off" else CONF_TEXT)
+
+    def test_a_missing_command_exits_1(self):
+        for verb in ("off", "on"):
+            for missing in ("nm", "bus"):
+                with self.subTest(verb=verb, missing=missing):
+                    r, _, text, _ = self.run_check(["connectivity-check", verb], missing=missing, before=None if verb == "off" else CONF_TEXT)
+                    self.assertEqual(r.returncode, 1)
+                    self.assertEqual(text, None if verb == "off" else CONF_TEXT)
+
+    def test_bad_verbs_exit_2_and_change_nothing(self):
+        for args in (["connectivity-check", "maybe"], ["connectivity-check"], ["connectivity-check", "on", "x"],
+                     ["connectivity-check", ""], ["connectivity", "on"]):
+            with self.subTest(args=args):
+                r, calls, text, _ = self.run_check(args)
+                self.assertEqual(r.returncode, 2)
+                self.assertEqual(calls, [])
+                self.assertIsNone(text)
+
+
 class RootIgnoresOverridesTest(unittest.TestCase):
     def become_root(self, script_args, env):
         """Runs the helper as root; returns (result, how) or None when no way worked."""
@@ -144,20 +255,31 @@ class RootIgnoresOverridesTest(unittest.TestCase):
             bindir = root / "bin"
             bindir.mkdir()
             log = make_fakes(root, CLOSED)
-            for name, fake in (("systemctl", "sys"), ("firewall-cmd", "fw")):
+            for name, fake in (("systemctl", "sys"), ("firewall-cmd", "fw"), ("nmcli", "nm"), ("busctl", "bus")):
                 shutil.copy(root / fake, bindir / name)
-            # Fake mkdir and touch (logged, not run), so a root run never writes to the host's /run.
-            for name in ("mkdir", "touch"):
+            # Every command the helper runs that could change a file is a logged fake here (never run), so a
+            # root run, including under `sudo -n` in CI, cannot touch the host's /run or /etc. What stays real is
+            # `dirname` (pure string work) and shell builtins. The helper must call these by bare name.
+            for name in ("mkdir", "touch", "rm", "chmod", "mv", "sleep", "cat"):
                 f = bindir / name
                 f.write_text(f'#!/bin/sh\necho "{name} $*" >> "$TEST_LOG"\n')
                 f.chmod(0o755)
+            fake_tmp = root / "fake-mktemp-file"
+            f = bindir / "mktemp"
+            f.write_text('#!/bin/sh\necho "mktemp $*" >> "$TEST_LOG"\necho "$TEST_FAKE_TMP"\n')
+            f.chmod(0o755)
             decoy = root / "decoy"
             decoy.write_text('#!/bin/sh\necho "OVERRIDE $*" >> "$TEST_LOG"\n')
             decoy.chmod(0o755)
             marker = root / "decoy-marker"
+            decoy_conf_dir = root / "decoy-conf.d"
+            decoy_conf_dir.mkdir()
+            decoy_conf = decoy_conf_dir / CONF_NAME
+            decoy_conf.write_text(CONF_TEXT)
             env = {k: v for k, v in os.environ.items() if not k.startswith(("TEST_", "ARKA_"))}
-            env.update(PATH=f"{bindir}:/usr/bin:/bin", TEST_LOG=str(log), TEST_FAIL="", TEST_LISTING=str(root / "listing"),
-                       ARKA_SYSTEMCTL=str(decoy), ARKA_FIREWALL_CMD=str(decoy), ARKA_MDNS_MARKER=str(marker))
+            env.update(PATH=f"{bindir}:/usr/bin:/bin", TEST_LOG=str(log), TEST_FAIL="", TEST_BUS_FIXED="b true", TEST_FAKE_TMP=str(fake_tmp), TEST_LISTING=str(root / "listing"),
+                       ARKA_SYSTEMCTL=str(decoy), ARKA_FIREWALL_CMD=str(decoy), ARKA_MDNS_MARKER=str(marker),
+                       ARKA_NMCLI=str(decoy), ARKA_BUSCTL=str(decoy), ARKA_NM_CONF_DIR=str(decoy_conf_dir))
             r, tried = self.become_root([str(SCRIPT), "mdns", "on"], env)
             if r is None:
                 msg = "cannot run the helper as root; tried: " + "; ".join(tried)
@@ -172,6 +294,29 @@ class RootIgnoresOverridesTest(unittest.TestCase):
             self.assertIn("touch /run/arkaos/mdns-changed", calls)
             self.assertIn("sys enable --now", calls)
             self.assertIn("fw --permanent --zone=arkaos --add-service=mdns", calls)
+            # The connectivity-check verb as root: nmcli and busctl come from PATH, and the real conf.d
+            # directory is the one named, never the decoy directory.
+            real_conf = "/etc/NetworkManager/conf.d/90-arkaos-connectivity-check.conf"
+            before = len(log.read_text().splitlines())
+            r = self.become_root([str(SCRIPT), "connectivity-check", "on"], env)[0]
+            self.assertEqual(r.returncode, 0, r.stderr)
+            new = log.read_text().splitlines()[before:]
+            self.assertNotIn("OVERRIDE", "\n".join(new))
+            self.assertIn(NM_RELOAD, new)
+            self.assertIn(f"rm -f {real_conf}", new)
+            self.assertTrue(decoy_conf.exists(), "ARKA_NM_CONF_DIR must be ignored as root")
+            # ...and off: the file is written through a temporary file in the real directory, via fakes.
+            before = len(log.read_text().splitlines())
+            env_off = dict(env, TEST_BUS_FIXED="b false")
+            r = self.become_root([str(SCRIPT), "connectivity-check", "off"], env_off)[0]
+            self.assertEqual(r.returncode, 0, r.stderr)
+            new = log.read_text().splitlines()[before:]
+            self.assertNotIn("OVERRIDE", "\n".join(new))
+            self.assertIn("mktemp /etc/NetworkManager/conf.d/.arkaos-connectivity.XXXXXX", new)
+            self.assertIn(f"chmod 0644 {fake_tmp}", new)
+            self.assertIn(f"mv {fake_tmp} {real_conf}", new)
+            self.assertEqual(fake_tmp.read_text(), CONF_TEXT)
+            self.assertEqual(decoy_conf.read_text(), CONF_TEXT, "the decoy directory is untouched")
 
 
 class PolicyTest(unittest.TestCase):

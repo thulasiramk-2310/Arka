@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
-<!-- Lets Settings run arka-network-settings (mDNS on or off) as root through pkexec.
+<!-- Lets Settings run arka-network-settings as root through pkexec, for two switches: mDNS on or off,
+     and the sign-in page check on or off.
      Every call needs an administrator password; none is kept for later calls. -->
 <policyconfig>
   <vendor>ArkaOS</vendor>

@@ -646,6 +646,36 @@ fn page_internet() -> gtk4::Widget {
     wifi_row.add_suffix(&chevron);
     group.add(&wifi_row);
 
+    // NetworkManager's check for sign-in pages. Changing it needs an administrator password (pkexec).
+    let check_row = adw::SwitchRow::new();
+    check_row.set_title(CONNECTIVITY_TITLE);
+    let (check_available, check_now) = connectivity_state();
+    let check_shown = std::rc::Rc::new(std::cell::Cell::new(check_now));
+    check_row.set_subtitle(connectivity_subtitle(check_available, SwitchResult::Shown(check_now)));
+    check_row.set_active(check_now);
+    check_row.set_sensitive(check_available);
+    check_row.connect_active_notify(move |row| {
+        let want = row.is_active();
+        if want == check_shown.get() {
+            return;
+        }
+        let (row, shown) = (row.clone(), check_shown.clone());
+        row.set_sensitive(false);
+        glib::spawn_future_local(async move {
+            let (code, available, now) = gtk4::gio::spawn_blocking(move || {
+                let code = run_network_helper("connectivity-check", want);
+                // After a success show what was asked for. After a failure or a refusal, read what is set.
+                let (available, now) = if code == Some(0) { (true, want) } else { connectivity_state() };
+                (code, available, now)
+            }).await.unwrap_or((None, false, !want));
+            shown.set(now);
+            row.set_active(now);
+            row.set_sensitive(available);
+            row.set_subtitle(connectivity_subtitle(available, switch_result(code, now)));
+        });
+    });
+    group.add(&check_row);
+
     let dns_group = adw::PreferencesGroup::new();
     dns_group.set_title("DNS");
 
@@ -690,7 +720,7 @@ fn page_internet() -> gtk4::Widget {
     let mdns_now = mdns_enabled();
     // What the switch last showed, so a change made below isn't mistaken for a click.
     let shown = std::rc::Rc::new(std::cell::Cell::new(mdns_now));
-    mdns_row.set_subtitle(mdns_subtitle(MdnsResult::Shown(mdns_now)));
+    mdns_row.set_subtitle(mdns_subtitle(SwitchResult::Shown(mdns_now)));
     mdns_row.set_active(mdns_now);
     mdns_row.connect_active_notify(move |row| {
         let want = row.is_active();
@@ -709,7 +739,7 @@ fn page_internet() -> gtk4::Widget {
             shown.set(now);
             row.set_active(now);
             row.set_sensitive(true);
-            row.set_subtitle(mdns_subtitle(mdns_result(code, now)));
+            row.set_subtitle(mdns_subtitle(switch_result(code, now)));
         });
     });
     phone_group.add(&mdns_row);
@@ -723,7 +753,7 @@ fn page_internet() -> gtk4::Widget {
 const MDNS_TITLE: &str = "Let devices on this network find this computer";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum MdnsResult {
+enum SwitchResult {
     /// Nothing went wrong: describe the setting as it is now.
     Shown(bool),
     /// pkexec exits 126 or 127 when the password dialog is dismissed or the password is wrong.
@@ -731,23 +761,51 @@ enum MdnsResult {
     Failed,
 }
 
-fn mdns_subtitle(r: MdnsResult) -> &'static str {
+fn mdns_subtitle(r: SwitchResult) -> &'static str {
     match r {
-        MdnsResult::Shown(false) => "Off. This computer doesn't announce its name on the network (mDNS), and it can't find \
+        SwitchResult::Shown(false) => "Off. This computer doesn't announce its name on the network (mDNS), and it can't find \
              printers or other devices that are only listed that way.",
-        MdnsResult::Shown(true) => "On. This computer announces its name to devices on the same network (mDNS) and can find \
+        SwitchResult::Shown(true) => "On. This computer announces its name to devices on the same network (mDNS) and can find \
              printers and other devices that announce themselves. The firewall lets these mDNS messages in.",
-        MdnsResult::Refused => "Changing this needs an administrator password. Nothing was changed.",
-        MdnsResult::Failed => "Couldn't change this. The switch shows the current setting.",
+        SwitchResult::Refused => SWITCH_REFUSED,
+        SwitchResult::Failed => SWITCH_FAILED,
     }
 }
 
+const SWITCH_REFUSED: &str = "Changing this needs an administrator password. Nothing was changed.";
+const SWITCH_FAILED: &str = "Couldn't change this. The switch shows the current setting.";
+
+const CONNECTIVITY_TITLE: &str = "Check whether this network needs a sign-in page";
+
+/// `available` is whether NetworkManager has a check address set up at all.
+fn connectivity_subtitle(available: bool, r: SwitchResult) -> &'static str {
+    match r {
+        SwitchResult::Refused => SWITCH_REFUSED,
+        SwitchResult::Failed => SWITCH_FAILED,
+        SwitchResult::Shown(_) if !available => "Off. NetworkManager has no check address set up, so this check isn't running.",
+        SwitchResult::Shown(true) => "On. When you connect, and every 5 minutes, this computer asks fedoraproject.org for a small test \
+             page over plain HTTP, so it can tell when a hotel or café network needs you to sign in. Fedora and the network can see \
+             that request and your IP address.",
+        SwitchResult::Shown(false) => "Off. Hotel and café sign-in pages aren't detected, so ArkaOS can't offer to pause encrypted DNS \
+             while you sign in. You can still allow unencrypted DNS on one network from the Privacy dashboard.",
+    }
+}
+
+/// NetworkManager's (ConnectivityCheckAvailable, ConnectivityCheckEnabled), each read once with a time limit.
+/// A value that can't be read counts as false: the switch then shows off, never a check that isn't known to run.
+fn connectivity_state() -> (bool, bool) {
+    let read = |name: &str| read_output("busctl", &["--system", "get-property", "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", name]).is_some_and(|t| parse_bool_property(&t));
+    let available = read("ConnectivityCheckAvailable");
+    (available, available && read("ConnectivityCheckEnabled"))
+}
+
 /// What happened after asking for a change. `code` is pkexec's exit code (None: it could not be started).
-fn mdns_result(code: Option<i32>, now: bool) -> MdnsResult {
+fn switch_result(code: Option<i32>, now: bool) -> SwitchResult {
     match code {
-        Some(0) => MdnsResult::Shown(now),
-        Some(126 | 127) => MdnsResult::Refused,
-        _ => MdnsResult::Failed,
+        Some(0) => SwitchResult::Shown(now),
+        Some(126 | 127) => SwitchResult::Refused,
+        _ => SwitchResult::Failed,
     }
 }
 
@@ -807,8 +865,12 @@ fn mdns_enabled() -> bool {
 
 /// The helper's exit code, or None when it could not be started.
 fn set_mdns(on: bool) -> Option<i32> {
+    run_network_helper("mdns", on)
+}
+
+fn run_network_helper(verb: &str, on: bool) -> Option<i32> {
     Command::new("pkexec")
-        .args(["/usr/libexec/arka-network-settings", "mdns", if on { "on" } else { "off" }])
+        .args(["/usr/libexec/arka-network-settings", verb, if on { "on" } else { "off" }])
         .current_dir(glib::home_dir())
         .output().ok().and_then(|o| o.status.code())
 }
@@ -1192,25 +1254,25 @@ fn apply_wallpaper(path: String, row: adw::ActionRow) {
 
 #[cfg(test)]
 mod mdns_tests {
-    use super::{marker_time, mdns_result, mdns_shown, mdns_subtitle, parse_bool_property, parse_u64_property, MdnsResult, MDNS_TITLE};
+    use super::{connectivity_subtitle, marker_time, switch_result, mdns_shown, CONNECTIVITY_TITLE, mdns_subtitle, parse_bool_property, parse_u64_property, SwitchResult, MDNS_TITLE};
 
     #[test]
     fn each_result_has_its_own_text() {
-        assert!(mdns_subtitle(MdnsResult::Shown(false)).starts_with("Off."));
-        assert!(mdns_subtitle(MdnsResult::Shown(true)).starts_with("On."));
-        assert_eq!(mdns_subtitle(MdnsResult::Refused), "Changing this needs an administrator password. Nothing was changed.");
-        assert_eq!(mdns_subtitle(MdnsResult::Failed), "Couldn't change this. The switch shows the current setting.");
+        assert!(mdns_subtitle(SwitchResult::Shown(false)).starts_with("Off."));
+        assert!(mdns_subtitle(SwitchResult::Shown(true)).starts_with("On."));
+        assert_eq!(mdns_subtitle(SwitchResult::Refused), "Changing this needs an administrator password. Nothing was changed.");
+        assert_eq!(mdns_subtitle(SwitchResult::Failed), "Couldn't change this. The switch shows the current setting.");
     }
 
     #[test]
     fn exit_codes_map_to_results() {
-        assert_eq!(mdns_result(Some(0), true), MdnsResult::Shown(true));
-        assert_eq!(mdns_result(Some(0), false), MdnsResult::Shown(false));
-        assert_eq!(mdns_result(Some(126), true), MdnsResult::Refused);
-        assert_eq!(mdns_result(Some(127), false), MdnsResult::Refused);
-        assert_eq!(mdns_result(Some(1), true), MdnsResult::Failed);
-        assert_eq!(mdns_result(Some(2), false), MdnsResult::Failed);
-        assert_eq!(mdns_result(None, false), MdnsResult::Failed);
+        assert_eq!(switch_result(Some(0), true), SwitchResult::Shown(true));
+        assert_eq!(switch_result(Some(0), false), SwitchResult::Shown(false));
+        assert_eq!(switch_result(Some(126), true), SwitchResult::Refused);
+        assert_eq!(switch_result(Some(127), false), SwitchResult::Refused);
+        assert_eq!(switch_result(Some(1), true), SwitchResult::Failed);
+        assert_eq!(switch_result(Some(2), false), SwitchResult::Failed);
+        assert_eq!(switch_result(None, false), SwitchResult::Failed);
     }
 
     #[test]
@@ -1271,9 +1333,59 @@ mod mdns_tests {
     }
 
     #[test]
+    fn the_connectivity_check_has_a_text_for_every_state() {
+        let on = connectivity_subtitle(true, SwitchResult::Shown(true));
+        assert!(on.starts_with("On. When you connect, and every 5 minutes"));
+        assert!(on.ends_with("Fedora and the network can see that request and your IP address."));
+        assert!(connectivity_subtitle(true, SwitchResult::Shown(false)).starts_with("Off. Hotel and café sign-in pages aren't detected"));
+        // Without a check address it is off whatever was asked.
+        for shown in [true, false] {
+            assert_eq!(connectivity_subtitle(false, SwitchResult::Shown(shown)),
+                       "Off. NetworkManager has no check address set up, so this check isn't running.");
+        }
+        // A refusal or failure reads the same as on the mDNS row, whether or not there is an address.
+        for available in [true, false] {
+            assert_eq!(connectivity_subtitle(available, SwitchResult::Refused), mdns_subtitle(SwitchResult::Refused));
+            assert_eq!(connectivity_subtitle(available, SwitchResult::Failed), mdns_subtitle(SwitchResult::Failed));
+        }
+    }
+
+    #[test]
+    fn the_connectivity_check_copy_makes_no_security_claims() {
+        let mut all = vec![CONNECTIVITY_TITLE];
+        for available in [true, false] {
+            for r in [SwitchResult::Shown(true), SwitchResult::Shown(false), SwitchResult::Refused, SwitchResult::Failed] {
+                all.push(connectivity_subtitle(available, r));
+            }
+        }
+        for text in all {
+            for word in ["secure", "private", "protect", "anonymous"] {
+                assert!(!text.to_lowercase().contains(word), "{word} in {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_connectivity_check_reads_real_busctl_text_strictly() {
+        // busctl prints "b true" / "b false" for a D-Bus boolean (seen on the VM for MdnsAllowed).
+        assert!(parse_bool_property("b true\n"));
+        assert!(!parse_bool_property("b false\n"));
+        for bad in ["", "true", "b  true", "b yes", "s \"true\"", "b true b false"] {
+            assert!(!parse_bool_property(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_connectivity_exit_codes_use_the_shared_mapping() {
+        assert_eq!(switch_result(Some(0), true), SwitchResult::Shown(true));
+        assert_eq!(switch_result(Some(126), false), SwitchResult::Refused);
+        assert_eq!(switch_result(Some(1), false), SwitchResult::Failed);
+    }
+
+    #[test]
     fn the_copy_makes_no_security_claims() {
-        let all = [MDNS_TITLE, mdns_subtitle(MdnsResult::Shown(false)), mdns_subtitle(MdnsResult::Shown(true)),
-                   mdns_subtitle(MdnsResult::Refused), mdns_subtitle(MdnsResult::Failed)];
+        let all = [MDNS_TITLE, mdns_subtitle(SwitchResult::Shown(false)), mdns_subtitle(SwitchResult::Shown(true)),
+                   mdns_subtitle(SwitchResult::Refused), mdns_subtitle(SwitchResult::Failed)];
         for text in all {
             for word in ["secure", "private", "protect", "anonymous"] {
                 assert!(!text.to_lowercase().contains(word), "{word} in {text}");

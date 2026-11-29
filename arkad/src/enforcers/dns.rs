@@ -127,7 +127,9 @@ enum Conn {
 fn classify_connectivity(r: Option<&NmReading>) -> Conn {
     let Some(r) = r else { return Conn::Unknown };
     let device_full = r.primary.is_some_and(|(a, b)| a == NM_CONNECTIVITY_FULL || b == NM_CONNECTIVITY_FULL);
-    if r.global == NM_CONNECTIVITY_FULL || device_full { return Conn::Full; }
+    // With NetworkManager's check off, it guesses FULL for any activated device that has a default
+    // route (nm-device.c concheck_update_state, NM_CONNECTIVITY_FAKE). That is no evidence of internet access.
+    if r.checks_on && (r.global == NM_CONNECTIVITY_FULL || device_full) { return Conn::Full; }
     match r.global {
         NM_CONNECTIVITY_NONE => Conn::Down,
         NM_CONNECTIVITY_PORTAL | NM_CONNECTIVITY_LIMITED => Conn::Limited,
@@ -504,6 +506,9 @@ impl DnsEnforcer {
     /// device itself has full internet access (IPv4 or IPv6), turn encrypted DNS
     /// back on for that connection.
     async fn lift_pause_when_online(&self, nmcli: &str, paused: &BTreeMap<String, String>) {
+        // With NetworkManager's check off, its device values are guesses (FULL for any device with a
+        // default route), so nothing here can show that a sign-in page was passed.
+        if self.probe.connectivity().await.is_some_and(|r| !r.checks_on) { return; }
         for (conn, dev) in paused {
             let full = self.probe.device_connectivity(dev).await
                 .is_some_and(|(ip4, ip6)| ip4 == NM_CONNECTIVITY_FULL || ip6 == NM_CONNECTIVITY_FULL);
@@ -976,6 +981,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    struct ReadingProbe { reading: Option<NmReading> }
+    #[async_trait::async_trait]
+    impl NmProbe for ReadingProbe {
+        async fn applied_dns_over_tls(&self, _: &str) -> Option<i32> { None }
+        // The paused device always looks FULL, as NetworkManager guesses with its check off.
+        async fn device_connectivity(&self, _: &str) -> Option<(u32, u32)> { Some((4, 4)) }
+        async fn connectivity(&self) -> Option<NmReading> { self.reading.clone() }
+        async fn check_uri(&self) -> Option<String> { None }
+    }
+
+    /// Runs the backstop three times (enough to lift a pause) against a fake nmcli; returns what it was asked to do.
+    async fn backstop_calls(reading: Option<NmReading>) -> Vec<String> {
+        use std::os::unix::fs::PermissionsExt;
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "arkad-backstop-off-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = dir.join("calls");
+        let script = dir.join("nmcli");
+        // Written by a child process, as FakeNmcli does: a file this process had open for writing could
+        // still be open in a child another test forks at the same moment ("text file busy").
+        let mut w = std::process::Command::new("sh")
+            .args(["-c", "umask 077 && cat > \"$1\"", "sh"]).arg(&script)
+            .stdin(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut w.stdin.take().unwrap(),
+            format!("#!/bin/sh\necho \"$@\" >> '{}'\n", record.display()).as_bytes()).unwrap();
+        assert!(w.wait().unwrap().success());
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let e = DnsEnforcer::with_log_and_probe(&Config::default(), Arc::new(|_, _, _| {}), Arc::new(ReadingProbe { reading }));
+        let paused: BTreeMap<String, String> = [("Cafe".to_string(), "wlp2s0".to_string())].into();
+        for _ in 0..3 {
+            e.lift_pause_when_online(script.to_str().unwrap(), &paused).await;
+            if let Some(f) = e.pauses.lock().unwrap().full.get_mut("Cafe") { f.1 = Instant::now() - Duration::from_secs(60); }
+        }
+        let calls = std::fs::read_to_string(&record).unwrap_or_default().lines().map(String::from).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        calls
+    }
+
+    #[tokio::test]
+    async fn a_guessed_full_never_lifts_a_pause() {
+        let off = Some(NmReading { global: 4, primary: Some((4, 4)), activation: Some(A1.into()), checks_on: false });
+        assert!(backstop_calls(off).await.is_empty(), "checks off: no nmcli call");
+    }
+
+    #[tokio::test]
+    async fn the_backstop_still_runs_when_the_reading_is_unavailable_or_checks_are_on() {
+        assert_eq!(backstop_calls(None).await, ["device reapply wlp2s0"], "no reading: behaves as before");
+        let on = Some(NmReading { global: 4, primary: Some((4, 4)), activation: Some(A1.into()), checks_on: true });
+        assert_eq!(backstop_calls(on).await, ["device reapply wlp2s0"], "checks on: behaves as before");
+    }
+
     // ---- is encrypted DNS reachable on this network ----
 
     fn rd(global: u32, primary: Option<(u32, u32)>, act: &str) -> Option<NmReading> {
@@ -1010,6 +1067,11 @@ mod tests {
         // NetworkManager's own check is off: it never says LIMITED, so a
         // connection counts as one to look at. No connection, nothing to look at.
         assert_eq!(class(unchecked(A1)), Conn::Limited);
+        // ...and what it then guesses as FULL is not evidence (nm-device.c, NM_CONNECTIVITY_FAKE).
+        let guessed = |activation: Option<&str>| class(Some(NmReading { global: 4, primary: Some((4, 4)), activation: activation.map(String::from), checks_on: false }));
+        assert_eq!(guessed(Some(A1)), Conn::Limited);
+        assert_eq!(guessed(None), Conn::Unknown);
+        assert_eq!(class(Some(NmReading { global: 3, primary: Some((3, 4)), activation: Some(A1.into()), checks_on: false })), Conn::Limited);
         assert_eq!(class(Some(NmReading { global: 0, primary: None, activation: None, checks_on: false })), Conn::Unknown);
         assert_eq!(class(Some(NmReading { global: 1, primary: None, activation: None, checks_on: false })), Conn::Down);
     }
