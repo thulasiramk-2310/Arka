@@ -31,3 +31,5 @@ RUN systemctl mask bootloader-update.service bootc-fetch-apply-updates.timer \
 # /etc/system-release, which names the firmware boot entry.
 COPY image/ /usr/lib/arka-install/image/
 COPY image.system-release /usr/lib/arka-install/image.system-release
+# The EFI/ folder the image installs its boot files into (where the image keeps its shim).
+COPY image.efi-vendor /usr/lib/arka-install/image.efi-vendor
