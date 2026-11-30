@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       layouts:
-        description: "Disk layouts to test, separated by commas (default: all six)"
+        description: "Disk layouts to test, separated by commas (default: all eight; -sboff = Secure Boot off)"
         required: false
         default: ""
 
@@ -44,7 +44,7 @@ jobs:
         env:
           ASKED: ${{ github.event.inputs.layouts }}
         run: |
-          all='hp100 win260 win512 small100-room two-esp hp100-endgap'
+          all='hp100 win260 win512 small100-room two-esp hp100-endgap hp100-sboff win260-sboff'
           pick=$all
           if [ -n "$ASKED" ]; then
             pick=""

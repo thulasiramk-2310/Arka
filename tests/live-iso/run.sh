@@ -1,6 +1,7 @@
 #!/bin/bash
 # run.sh ISO OUT LAYOUT: the live ISO's end-to-end test for one disk layout (run as root, needs KVM and
-# vsock). LAYOUT is one of hp100 hp100-endgap win260 win512 small100-room two-esp (see tests/esp/layouts.sh).
+# vsock). LAYOUT is one of hp100 hp100-endgap win260 win512 small100-room two-esp (see tests/esp/layouts.sh),
+# optionally with -sboff appended (Secure Boot off).
 #  1. builds the layout (windows-disk.sh) with a fake Windows (the UEFI Shell, signed with a throwaway db
 #     key that sign-fake-windows.sh put into the Secure Boot variables), boots the live ISO with Secure Boot
 #     on and a software TPM 2.0, and registers "Windows Boot Manager" in the firmware like Windows does;
@@ -24,9 +25,14 @@ PIN="246810"
 PASSPHRASE="arkatestpass2468"
 log() { echo "== $(date -u +%T) $*" | tee -a "$OUT/steps.txt"; }
 
+# A layout name ending in -sboff runs the same test with Secure Boot switched off in the firmware
+# (keys still enrolled, as when the switch is turned off in a laptop's setup).
+SB=on; BASE=$LAYOUT
+case "$LAYOUT" in *-sboff) SB=off; BASE=${LAYOUT%-sboff} ;; esac
+SBSTATE=$([ "$SB" = on ] && echo enabled || echo disabled)
 # ── the layout ────────────────────────────────────────────────────────────────────────────────
 hp_disk=$((100 + 16 + 24576 + 61440 + 1024 + 2))
-case "$LAYOUT" in
+case "$BASE" in
   hp100)         KNOBS=(DISK_SIZE=${hp_disk}M ESP_MB=100 HP_FILES=1 ESP_FREE_KB=4664 GAP=middle); MODE=new; NPARTS=4; PBEFORE=3 ;;
   hp100-endgap)  KNOBS=(DISK_SIZE=$((hp_disk + 2048))M ESP_MB=100 HP_FILES=1 ESP_FREE_KB=4664 GAP=middle END_GAP_MB=2048); MODE=refused; NPARTS=4; PBEFORE=3 ;;
   small100-room) KNOBS=(DISK_SIZE=80G ESP_MB=100 ESP_FREE_KB=62000); MODE=shared; NPARTS=4; PBEFORE=3 ;;
@@ -36,10 +42,10 @@ case "$LAYOUT" in
   *) echo "unknown layout $LAYOUT" >&2; exit 2 ;;
 esac
 # hp100 is the layout that also tests the TPM with a PIN and the recovery key; the others use a passphrase.
-if [ "$LAYOUT" = hp100 ]; then TPMPIN=1; SECRET=$PIN; TPMARG=(--tpm); KEYS="recovery tpm2 "; else TPMPIN=0; SECRET=$PASSPHRASE; TPMARG=(); KEYS="password recovery "; fi
+if [ "$BASE" = hp100 ]; then TPMPIN=1; SECRET=$PIN; TPMARG=(--tpm); KEYS="recovery tpm2 "; else TPMPIN=0; SECRET=$PASSPHRASE; TPMARG=(); KEYS="password recovery "; fi
 
 # ── results ───────────────────────────────────────────────────────────────────────────────────
-LINES="$W/lines"; : > "$LINES"; HEADER="LAYOUT $LAYOUT mode=$MODE esp=? sb=on"
+LINES="$W/lines"; : > "$LINES"; HEADER="LAYOUT $LAYOUT mode=$MODE esp=? sb=$SB"
 say() { echo "$*" >> "$LINES"; echo "$*"; }
 pass() { say "PASS $*"; }
 finish() { { echo "$HEADER"; cat "$LINES"; } > "$OUT/summary.txt"; }
@@ -52,6 +58,10 @@ need() { # every PASS the layout must have
 ssh-keygen -q -t ed25519 -N '' -f "$W/key"
 cred=$(printf 'd /root/.ssh 0700 root root -\nf+ /root/.ssh/authorized_keys 0600 root root - %s\n' "$(cat "$W/key.pub")" | base64 -w0)
 cp "$FW/vars-secboot.fd" "$W/vars.fd"
+if [ "$SB" = off ]; then
+  "$FW/venv/bin/virt-fw-vars" -i "$W/vars.fd" -o "$W/vars-off.fd" --set-false SecureBootEnable >/dev/null 2>&1
+  mv "$W/vars-off.fd" "$W/vars.fd"
+fi
 env "${KNOBS[@]}" FAKE_WINDOWS="$FW" FAKE_WINDOWS_ONLY_BOOTMGFW=1 bash "$H/windows-disk.sh" "$W/win.raw" > "$OUT/windows-disk.txt"
 bash "$H/check-windows.sh" snapshot "$W/win.raw" "$W/gpt-before" "$NPARTS"
 cp "$W/win.raw.sums" "$OUT/windows-sums.txt"
@@ -122,7 +132,7 @@ unlock() { # NAME WHAT
 pnum() { sgdisk -p "$W/win.raw" | awk -v n="$1" '$NF==n {print $1}'; }
 
 # ── 1. the live system ────────────────────────────────────────────────────────────────────────
-log "boot the live ISO (Secure Boot on)"
+log "boot the live ISO (Secure Boot $SB)"
 tpm_on
 vm live -drive file="$ISO",media=cdrom,readonly=on,if=none,id=cd0 -device ide-cd,drive=cd0,bootindex=0 "${TPM_ARGS[@]}"
 sleep 45; shot live-0-boot
@@ -130,7 +140,7 @@ wait_ssh 60 || fail "the live system did not answer over SSH within 10 minutes"
 log "live system up"
 sleep 20; shot live-1-installer
 S 'mokutil --sb-state; cat /proc/cmdline; findmnt /; ls -l /dev/tpm*; cat /sys/class/tpm/tpm0/tpm_version_major; systemctl --failed --no-legend' > "$OUT/live-system.txt" 2>&1 || true
-grep -q "SecureBoot enabled" "$OUT/live-system.txt" || fail "Secure Boot is not on in the live system"
+grep -q "SecureBoot $SBSTATE" "$OUT/live-system.txt" || fail "Secure Boot is not $SB in the live system"
 # Windows registers itself in the firmware: the install must keep this entry.
 S "efibootmgr -c -d /dev/vda -p 1 -L 'Windows Boot Manager' -l '\\EFI\\Microsoft\\Boot\\bootmgfw.efi'" > "$OUT/efibootmgr-create.txt" 2>&1 || fail "could not add the Windows Boot Manager entry: $(tail -c 300 "$OUT/efibootmgr-create.txt")"
 
@@ -202,7 +212,7 @@ else
   ESPN=1; ESPNODE=/dev/vda1
 fi
 ESPUUID=$(sgdisk -i "$ESPN" "$W/win.raw" | awk '/unique GUID/ {print tolower($4)}')
-HEADER="LAYOUT $LAYOUT mode=$MODE esp=$ESPNODE sb=on"
+HEADER="LAYOUT $LAYOUT mode=$MODE esp=$ESPNODE sb=$SB"
 grep -qi "Windows Boot Manager.*HD(1,GPT,$WINUUID" "$OUT/efibootmgr-live.txt" || fail "the Windows Boot Manager firmware entry is gone or changed: $(cat "$OUT/efibootmgr-live.txt")"
 grep -qi "$ENTRY.*HD($ESPN,GPT,$ESPUUID" "$OUT/efibootmgr-live.txt" || fail "no \"$ENTRY\" entry on $ESPNODE ($ESPUUID): $(cat "$OUT/efibootmgr-live.txt")"
 pass "firmware: \"Windows Boot Manager\" kept; \"$ENTRY\" -> $ESPUUID"
@@ -236,7 +246,7 @@ WINNUM=$(S efibootmgr | awk '/Windows Boot Manager/ {print substr($1, 5, 4); exi
 S "efibootmgr -n $WINNUM" > "$OUT/efibootmgr-next.txt" 2>&1 || fail "efibootmgr -n failed"
 S 'systemctl reboot' 2>/dev/null || true
 t=$(marker_wait "$OUT/installed-serial.log" 180) || fail "Windows did not start through the firmware entry (Boot$WINNUM) within 180 s"
-pass "Windows via firmware entry, Secure Boot on (Boot$WINNUM, $t s)"
+pass "Windows via firmware entry, Secure Boot $SB (Boot$WINNUM, $t s)"
 for _ in $(seq 30); do vm_gone && break; sleep 2; done; kill_vm
 
 # 8. Windows through the GRUB entry: boot the installed system again and ask GRUB for it once.
@@ -262,11 +272,11 @@ if [ -z "$t" ]; then
   python3 "$H/qmp.py" "$W/qmp" key down ret || true
   t=$(marker_wait "$OUT/installed3-serial.log" 120) || fail "Windows did not start through the GRUB entry (grub2-reboot and keys both tried)"
 fi
-pass "Windows via GRUB entry, Secure Boot on ($method, $t s)"
+pass "Windows via GRUB entry, Secure Boot $SB ($method, $t s)"
 for _ in $(seq 30); do vm_gone && break; sleep 2; done; kill_vm
 
 # 9. hp100: the recovery key, without the TPM.
-if [ "$LAYOUT" = hp100 ]; then
+if [ "$BASE" = hp100 ]; then
   log "boot the installed disk without a TPM: the recovery key"
   vm recovery
   SECRET_NOW=$RK
@@ -279,7 +289,7 @@ else
 fi
 
 # 10. hp100: only ArkaOS's system partition deleted. What happens is not decided: recorded, not judged.
-if [ "$LAYOUT" = hp100 ]; then
+if [ "$BASE" = hp100 ]; then
   log "delete only the system partition ($ROOTN); boot with no keys for 240 s (information only)"
   sgdisk -d "$ROOTN" "$W/win.raw" > /dev/null
   tpm_on
