@@ -828,7 +828,7 @@ impl App {
         self.review_body.append(&disk);
         let start = group("Start-up");
         start.append(&dot_line(
-            &format!("Adds the start-up entry “{}” to this computer and puts it first.", p.entry_label),
+            &format!("Adds the start-up entry “{}” to this computer and puts it first. The computer's other start-up entries are kept.", p.entry_label),
             "create",
         ));
         if p.mode == "free" && p.disk.has_windows {
@@ -999,6 +999,9 @@ impl App {
                         "",
                     ));
                 }
+                if !o.firmware.is_empty() {
+                    checked.append(&dot_line("The computer's other start-up entries are still there.", "create"));
+                }
                 if let Some(e) = &o.boot_entry {
                     let name = e.split_once(' ').map(|(_, n)| n).unwrap_or(e);
                     checked.append(&dot_line(&format!("The start-up entry “{name}” is in place."), "create"));
@@ -1036,6 +1039,14 @@ impl App {
                     });
                     kb.append(&saved);
                     self.done_body.append(&kb);
+                }
+                let view = self.st.borrow().plan.as_ref().map(|p| p.windows_view.clone()).unwrap_or_default();
+                if !view.is_empty() {
+                    let inwin = gtk4::Box::new(gtk4::Orientation::Vertical, sp(10));
+                    inwin.set_margin_top(sp(28));
+                    inwin.append(&label("In Windows", "ai-section"));
+                    inwin.append(&dot_line(&view, ""));
+                    self.done_body.append(&inwin);
                 }
                 let next = gtk4::Box::new(gtk4::Orientation::Vertical, sp(10));
                 next.set_margin_top(sp(28));

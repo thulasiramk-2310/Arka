@@ -7,6 +7,6 @@
   {"node":"/dev/vdb4","start":123729920,"size":2099167,"type":"DE94BBA4-06D1-4D40-A16A-BFD50179D6AC","uuid":"5D3F4976-1241-47EF-B6DB-1B64CD50F301","name":"Windows recovery","fs":null,"fs_label":null}
  ],
  "gaps":[{"offset":26060259328,"size":37289459712}],
- "esp":{"node":"/dev/vdb1","has_windows_boot":true,"free_bytes":272000000,"size_bytes":272629760,"microsoft_files":{"EFI/Microsoft/Boot/bootmgfw.efi":"503baa31ea50da98f1a769c460f678f29b0378998a210cc25344de58c7c529b0"},"other_systems":[]},
+ "esps":[{"node":"/dev/vdb1","has_windows_boot":true,"free_bytes":272000000,"size_bytes":272629760,"microsoft_files":{"EFI/Microsoft/Boot/bootmgfw.efi":"503baa31ea50da98f1a769c460f678f29b0378998a210cc25344de58c7c529b0"},"other_systems":[]}],
  "has_windows":true,"bitlocker":[],"other_linux":[],"in_use":false,"fingerprint":"x"
 }

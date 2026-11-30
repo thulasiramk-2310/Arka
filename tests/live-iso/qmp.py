@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""qmp.py SOCKET shot FILE.png | type TEXT | quit — drive the test VM over QMP.
+"""qmp.py SOCKET shot FILE.png | type TEXT | key NAME... | quit — drive the test VM over QMP.
+`key` presses each named key once (qcodes: down, up, ret, esc), one second apart.
 `type` sends TEXT and Enter one key at a time (for the disk passphrase prompt)."""
 import json, os, socket, struct, sys, time, zlib
 
@@ -53,5 +54,9 @@ elif op == "type":
             keys = [names.get(ch, ch)]
         cmd("send-key", keys=[{"type": "qcode", "data": k} for k in keys], **{"hold-time": 40})
         time.sleep(0.12)
+elif op == "key":
+    for k in sys.argv[3:]:
+        cmd("send-key", keys=[{"type": "qcode", "data": k}], **{"hold-time": 80})
+        time.sleep(1)
 elif op == "quit":
     cmd("quit")

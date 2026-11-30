@@ -1,0 +1,6 @@
+BootCurrent: 0001
+Timeout: 0 seconds
+BootOrder: 0001,0000
+Boot0000* UEFI: PXE IPv4 Realtek PCIe GBE Family Controller	PciRoot(0x0)/Pci(0x1c,0x2)/Pci(0x0,0x0)/MAC(1c2d3e4f5a6b,0)/IPv4(0.0.0.00.0.0.0,0,0)
+Boot0001* Windows Boot Manager	HD(1,GPT,5e1a6c40-8f31-4b52-9c0d-1a2b3c4d5e6f,0x800,0x32000)/\EFI\Microsoft\Boot\bootmgfw.efi WINDOWS.........x...B.C.D.O.B.J.E.C.T.=.{.9.d.e.a.8.6.2.c.-.5.c.d.d.-.4.e.7.0.-.a.c.c.1.-.f.3.2.b.3.4.4.d.4.7.9.5.}...,.
+Boot0002  UEFI: Old Inactive Entry	HD(1,GPT,5E1A6C40-8F31-4B52-9C0D-1A2B3C4D5E6F,0x800,0x32000)/\EFI\HP\BIOS\Current\hpbios.efi
