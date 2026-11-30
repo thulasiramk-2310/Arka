@@ -57,14 +57,17 @@ bash "$H/check-windows.sh" snapshot "$W/win.raw" "$W/gpt-before" "$NPARTS"
 cp "$W/win.raw.sums" "$OUT/windows-sums.txt"
 WINUUID=$(sgdisk -i 1 "$W/win.raw" | awk '/unique GUID/ {print tolower($4)}')
 
-mkdir -p "$W/tpm"
-swtpm_setup --tpm2 --tpmstate "$W/tpm" --createek --create-ek-cert --create-platform-cert --overwrite > "$OUT/swtpm-setup.txt" 2>&1
-# The machine's TPM: its state lives in $W/tpm across boots. swtpm ends with each VM.
-TPM_ARGS=(-chardev socket,id=chrtpm,path="$W/tpm.sock" -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0)
+# The TPM state and socket stay under /tmp: Ubuntu's AppArmor profile for swtpm refuses other
+# places such as /mnt, where the workflow puts TMPDIR.
+TP=$(TMPDIR=/tmp mktemp -d)
+mkdir -p "$TP/tpm"
+swtpm_setup --tpm2 --tpmstate "$TP/tpm" --createek --create-ek-cert --create-platform-cert --overwrite > "$OUT/swtpm-setup.txt" 2>&1
+# The machine's TPM: its state lives in $TP/tpm across boots. swtpm ends with each VM.
+TPM_ARGS=(-chardev socket,id=chrtpm,path="$TP/tpm.sock" -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0)
 tpm_on() {
-  rm -f "$W/tpm.sock"
-  swtpm socket --tpm2 --tpmstate dir="$W/tpm" --ctrl type=unixio,path="$W/tpm.sock" --daemon
-  for _ in $(seq 20); do [ -S "$W/tpm.sock" ] && return 0; sleep 0.5; done; return 1
+  rm -f "$TP/tpm.sock"
+  swtpm socket --tpm2 --tpmstate dir="$TP/tpm" --ctrl type=unixio,path="$TP/tpm.sock" --daemon
+  for _ in $(seq 20); do [ -S "$TP/tpm.sock" ] && return 0; sleep 0.5; done; return 1
 }
 
 vm() { # NAME [extra qemu args]
