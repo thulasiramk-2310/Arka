@@ -138,6 +138,56 @@ pub struct EspInfo {
     #[serde(default)]
     pub fallback_files: BTreeMap<String, String>,
     pub other_systems: Vec<String>,
+    /// The partition's GPT unique id (lower case), when known.
+    #[serde(default)]
+    pub partuuid: Option<String>,
+    /// The partition's GPT name; `Some("")` is never produced by sfdisk, which omits an empty name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// sha256 of every file in the ESP, keyed by the path relative to the ESP root in stored case.
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
+}
+
+/// Builds an `EspInfo` from what was read off an ESP. Pure: `microsoft_files` and
+/// `fallback_files` are the entries of `files` under EFI/Microsoft/ and EFI/BOOT/ (compared
+/// ignoring case: FAT), and `other_systems` are the other top-level EFI/ folders that hold files.
+pub fn esp_info(node: &str, partuuid: Option<String>, name: Option<String>, size: u64, free: u64, files: BTreeMap<String, String>) -> EspInfo {
+    let under = |prefix: &str| -> BTreeMap<String, String> {
+        files.iter().filter(|(k, _)| k.to_ascii_lowercase().starts_with(prefix)).map(|(k, v)| (k.clone(), v.clone())).collect()
+    };
+    let microsoft_files = under("efi/microsoft/");
+    let fallback_files = under("efi/boot/");
+    let has_windows_boot = microsoft_files.keys().any(|k| k.to_ascii_lowercase().ends_with("/boot/bootmgfw.efi"));
+    let mut other_systems: Vec<String> = Vec::new();
+    for k in files.keys() {
+        let parts: Vec<&str> = k.split('/').collect();
+        if parts.len() >= 3 && parts[0].eq_ignore_ascii_case("EFI") {
+            let d = parts[1];
+            if !d.eq_ignore_ascii_case("Microsoft") && !d.eq_ignore_ascii_case("BOOT") && !other_systems.iter().any(|o| o.eq_ignore_ascii_case(d)) {
+                other_systems.push(d.to_string());
+            }
+        }
+    }
+    EspInfo {
+        node: node.to_string(),
+        has_windows_boot,
+        free_bytes: free,
+        size_bytes: size,
+        microsoft_files,
+        fallback_files,
+        other_systems,
+        partuuid,
+        name,
+        files,
+    }
+}
+
+/// The ESP ArkaOS would share: the one holding Windows' boot manager (the one with most free
+/// space if several do), else the one with most free space.
+pub fn pick_esp(esps: &[EspInfo]) -> Option<&EspInfo> {
+    let most_free = |windows_only: bool| esps.iter().filter(|e| e.has_windows_boot || !windows_only).max_by_key(|e| e.free_bytes);
+    most_free(true).or_else(|| most_free(false))
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -152,7 +202,9 @@ pub struct Disk {
     pub table: Option<String>,
     pub partitions: Vec<PartInfo>,
     pub gaps: Vec<Gap>,
-    pub esp: Option<EspInfo>,
+    /// Every EFI system partition on the disk that holds a FAT filesystem.
+    #[serde(default)]
+    pub esps: Vec<EspInfo>,
     pub has_windows: bool,
     pub bitlocker: Vec<String>,
     pub other_linux: Vec<String>,
@@ -165,6 +217,10 @@ pub struct Disk {
 impl Disk {
     pub fn largest_gap(&self) -> Option<&Gap> {
         self.gaps.iter().max_by_key(|g| g.size)
+    }
+    /// The ESP to share, see `pick_esp`.
+    pub fn esp(&self) -> Option<&EspInfo> {
+        pick_esp(&self.esps)
     }
 }
 
@@ -254,7 +310,7 @@ fn disks_in_use() -> Vec<String> {
 }
 
 /// Looks inside an EFI partition (mounted read-only) for Windows and other systems.
-fn inspect_esp(node: &str) -> Result<EspInfo, String> {
+pub fn inspect_esp(node: &str, partuuid: Option<String>, name: Option<String>) -> Result<EspInfo, String> {
     // Already mounted somewhere (a second mount of the same FAT volume is refused): read it there.
     let existing = run::stdout("findmnt", &["-no", "TARGET", "--first-only", "--source", node])
         .ok()
@@ -267,30 +323,11 @@ fn inspect_esp(node: &str) -> Result<EspInfo, String> {
         run::stdout("mount", &["-o", "ro,nodev,nosuid,noexec", "-t", "vfat", node, &dir])?;
     }
     let result = (|| {
-        let mut info = EspInfo { node: node.to_string(), ..Default::default() };
-        let efi = Path::new(&dir).join("EFI");
-        // FAT is case-insensitive but Linux shows the stored case: match directory names ignoring case.
-        if let Ok(rd) = std::fs::read_dir(&efi) {
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.eq_ignore_ascii_case("Microsoft") {
-                    collect_hashes(&e.path(), &dir, &mut info.microsoft_files);
-                    info.has_windows_boot = info
-                        .microsoft_files
-                        .keys()
-                        .any(|k| k.to_ascii_lowercase().ends_with("/boot/bootmgfw.efi"));
-                } else if name.eq_ignore_ascii_case("BOOT") {
-                    collect_hashes(&e.path(), &dir, &mut info.fallback_files);
-                } else {
-                    info.other_systems.push(name);
-                }
-            }
-        }
+        let mut files = BTreeMap::new();
+        collect_hashes(Path::new(&dir), &dir, &mut files);
         let df = run::stdout("df", &["-B1", "--output=size,avail", &dir])?;
         let nums: Vec<u64> = df.lines().nth(1).unwrap_or("").split_whitespace().filter_map(|n| n.parse().ok()).collect();
-        info.size_bytes = *nums.first().unwrap_or(&0);
-        info.free_bytes = *nums.get(1).unwrap_or(&0);
-        Ok(info)
+        Ok(esp_info(node, partuuid, name, *nums.first().unwrap_or(&0), *nums.get(1).unwrap_or(&0), files))
     })();
     if mounted_here {
         let _ = run::capture("umount", &[&dir]);
@@ -345,7 +382,7 @@ fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u6
     let table = sf.as_ref().and_then(|o| parse_sfdisk(&o.stdout).ok());
     let fingerprint = sf.as_ref().map(|o| sha256(o.stdout.as_bytes()));
     let mut partitions = Vec::new();
-    let (mut has_windows, mut bitlocker, mut other_linux, mut esp) = (false, Vec::new(), Vec::new(), None);
+    let (mut has_windows, mut bitlocker, mut other_linux, mut esps) = (false, Vec::new(), Vec::new(), Vec::new());
     if let Some(t) = &table {
         for p in &t.partitions {
             let b = run::capture("blkid", &["-p", "-o", "export", &p.node])
@@ -365,11 +402,11 @@ fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u6
             if LINUX_TYPES.contains(&ptype.as_str()) || fs.as_deref().map(|f| LINUX_FS.contains(&f)).unwrap_or(false) {
                 other_linux.push(p.node.clone());
             }
-            if ptype == ESP && esp.is_none() && fs.as_deref() == Some("vfat") {
-                match inspect_esp(&p.node) {
+            if ptype == ESP && fs.as_deref() == Some("vfat") {
+                match inspect_esp(&p.node, p.uuid.as_ref().map(|u| u.to_ascii_lowercase()), p.name.clone()) {
                     Ok(info) => {
                         has_windows |= info.has_windows_boot;
-                        esp = Some(info);
+                        esps.push(info);
                     }
                     Err(e) => run::log(&format!("could not look inside {}: {e}", p.node)),
                 }
@@ -391,13 +428,70 @@ fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u6
         table: table.as_ref().map(|t| t.label.clone()),
         partitions,
         gaps,
-        esp,
+        esps,
         has_windows,
         bitlocker,
         other_linux,
         in_use,
         fingerprint,
     }
+}
+
+/// One firmware boot entry from `efibootmgr -v`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct BootEntry {
+    /// "0001": firmware numbers can change, so entries are matched by what they point at.
+    pub num: String,
+    pub label: String,
+    pub active: bool,
+    /// The GPT unique id of the partition the entry starts from (lower case), if it has one.
+    #[serde(default)]
+    pub partuuid: Option<String>,
+    /// The loader path on that partition, as efibootmgr prints it (`\EFI\Microsoft\Boot\bootmgfw.efi`).
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// Entries and BootOrder from `efibootmgr -v` output. The label runs up to the tab; the device
+/// path after it is read for `HD(n,GPT,<guid>,..)` and the loader path, written either as
+/// `)/\EFI\..` or as `)/File(\EFI\..)`. Entries without an `HD(` have neither.
+pub fn parse_efibootmgr_v(out: &str) -> (Vec<BootEntry>, Option<String>) {
+    let mut entries = Vec::new();
+    let mut order = None;
+    for l in out.lines() {
+        if let Some(o) = l.strip_prefix("BootOrder:") {
+            order = Some(o.trim().to_string());
+            continue;
+        }
+        let Some(rest) = l.strip_prefix("Boot") else { continue };
+        let Some(num) = rest.get(0..4).filter(|n| n.chars().all(|c| c.is_ascii_hexdigit())) else { continue };
+        let Some(after) = rest.get(4..) else { continue };
+        let active = after.starts_with('*');
+        let Some(body) = after.strip_prefix('*').or_else(|| after.strip_prefix(' ')) else { continue };
+        let (label, dev) = body.trim_start().split_once('\t').unwrap_or((body.trim(), ""));
+        let (mut partuuid, mut path) = (None, None);
+        if let Some(i) = dev.find("HD(") {
+            let inner = &dev[i + 3..];
+            if let Some(close) = inner.find(')') {
+                let f: Vec<&str> = inner[..close].split(',').collect();
+                if f.len() >= 3 && f[1].eq_ignore_ascii_case("GPT") {
+                    partuuid = Some(f[2].to_ascii_lowercase());
+                }
+                let tail = &inner[close + 1..];
+                let p = if let Some(t) = tail.strip_prefix("/File(") {
+                    t.split(')').next().map(str::to_string)
+                } else {
+                    tail.strip_prefix('/').map(|t| t.split_whitespace().next().unwrap_or("").to_string())
+                };
+                path = p.filter(|p| !p.is_empty());
+            }
+        }
+        if partuuid.is_none() {
+            path = None;
+        }
+        entries.push(BootEntry { num: num.to_string(), label: label.trim().to_string(), active, partuuid, path });
+    }
+    (entries, order)
 }
 
 /// Firmware boot entries, as (number, label) pairs, from `efibootmgr` output.
@@ -413,6 +507,72 @@ pub fn parse_efibootmgr(out: &str) -> Vec<(String, String)> {
             Some((num.to_string(), label.to_string()))
         })
         .collect()
+}
+
+/// Test helpers: the recorded ESP layouts in tests/fixtures (esp-<layout>.{esps,sfdisk}.json).
+#[cfg(test)]
+pub mod testfx {
+    use super::*;
+
+    pub const LAYOUTS: [&str; 7] = ["hp100", "hp100-endgap", "small100-room", "win260", "win512", "two-esp", "two-esp-roomy"];
+
+    /// repart's dry run for the layout, as recorded by tests/esp/dry-run.sh.
+    pub fn repart(layout: &str) -> &'static str {
+        macro_rules! l {
+            ($n:literal) => {
+                include_str!(concat!("../tests/fixtures/esp-", $n, ".repart.json"))
+            };
+        }
+        match layout {
+            "hp100" => l!("hp100"),
+            "hp100-endgap" => l!("hp100-endgap"),
+            "small100-room" => l!("small100-room"),
+            "win260" => l!("win260"),
+            "win512" => l!("win512"),
+            "two-esp" => l!("two-esp"),
+            "two-esp-roomy" => l!("two-esp-roomy"),
+            _ => panic!("no fixture {layout}"),
+        }
+    }
+
+    pub fn raw(layout: &str) -> (&'static str, &'static str) {
+        macro_rules! l {
+            ($n:literal) => {
+                (include_str!(concat!("../tests/fixtures/esp-", $n, ".esps.json")), include_str!(concat!("../tests/fixtures/esp-", $n, ".sfdisk.json")))
+            };
+        }
+        match layout {
+            "hp100" => l!("hp100"),
+            "hp100-endgap" => l!("hp100-endgap"),
+            "small100-room" => l!("small100-room"),
+            "win260" => l!("win260"),
+            "win512" => l!("win512"),
+            "two-esp" => l!("two-esp"),
+            "two-esp-roomy" => l!("two-esp-roomy"),
+            _ => panic!("no fixture {layout}"),
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct Rec {
+        node: String,
+        partuuid: String,
+        name: String,
+        size_bytes: u64,
+        free_bytes: u64,
+        files: BTreeMap<String, String>,
+    }
+
+    /// The layout's ESPs, built through `esp_info` as `inspect_esp` does.
+    pub fn esps(layout: &str) -> Vec<EspInfo> {
+        let recs: Vec<Rec> = serde_json::from_str(raw(layout).0).unwrap();
+        recs.into_iter().map(|r| esp_info(&r.node, Some(r.partuuid), Some(r.name), r.size_bytes, r.free_bytes, r.files)).collect()
+    }
+
+    /// The layout's largest free area, as `gaps` finds it.
+    pub fn largest_gap(layout: &str) -> u64 {
+        gaps(&parse_sfdisk(raw(layout).1).unwrap()).iter().map(|g| g.size).max().unwrap_or(0)
+    }
 }
 
 #[cfg(test)]
@@ -464,5 +624,62 @@ mod tests {
                 ("0005".into(), "Windows Boot Manager".into())
             ]
         );
+    }
+
+    #[test]
+    fn efibootmgr_v_windows_v18() {
+        let (e, order) = parse_efibootmgr_v(include_str!("../tests/fixtures/efibootmgr-v-windows-v18.txt"));
+        assert_eq!(order.as_deref(), Some("0001,0000"));
+        assert_eq!(e.len(), 3);
+        assert_eq!(e[0].label, "UEFI: PXE IPv4 Realtek PCIe GBE Family Controller");
+        assert!(e[0].active && e[0].partuuid.is_none() && e[0].path.is_none());
+        assert_eq!(e[1].label, "Windows Boot Manager");
+        assert_eq!(e[1].partuuid.as_deref(), Some("5e1a6c40-8f31-4b52-9c0d-1a2b3c4d5e6f"));
+        assert_eq!(e[1].path.as_deref(), Some("\\EFI\\Microsoft\\Boot\\bootmgfw.efi"));
+        // an inactive entry, with an upper-case guid
+        assert!(!e[2].active);
+        assert_eq!(e[2].partuuid.as_deref(), Some("5e1a6c40-8f31-4b52-9c0d-1a2b3c4d5e6f"));
+    }
+
+    #[test]
+    fn efibootmgr_v_file_form() {
+        let (e, order) = parse_efibootmgr_v(include_str!("../tests/fixtures/efibootmgr-v-arka-file.txt"));
+        assert_eq!(order.as_deref(), Some("0003,0001,0004"));
+        assert_eq!(e.len(), 3);
+        assert_eq!(e[0].path.as_deref(), Some("\\EFI\\Microsoft\\Boot\\bootmgfw.efi"));
+        assert_eq!(e[1].label, "ArkaOS");
+        assert_eq!(e[1].partuuid.as_deref(), Some("a4a40000-0000-4000-8000-000000000106"));
+        assert_eq!(e[1].path.as_deref(), Some("\\EFI\\fedora\\shimx64.efi"));
+        // a USB entry whose HD() is an MBR partition has no GPT guid and no path
+        assert_eq!(e[2].label, "USB HDD: Example Stick");
+        assert!(e[2].partuuid.is_none() && e[2].path.is_none());
+    }
+
+    #[test]
+    fn esp_info_reads_an_hp_esp() {
+        let e = &testfx::esps("hp100")[0];
+        assert!(e.has_windows_boot);
+        assert_eq!(e.other_systems, vec!["HP".to_string()]);
+        assert_eq!(e.microsoft_files.len(), 1);
+        assert!(e.microsoft_files.contains_key("EFI/Microsoft/Boot/bootmgfw.efi"));
+        assert_eq!(e.fallback_files.len(), 1);
+        assert!(e.files.contains_key("EFI/HP/filler.bin"));
+    }
+
+    #[test]
+    fn second_esp_has_an_empty_name() {
+        let v = testfx::esps("two-esp");
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[1].node, "/dev/vda5");
+        assert_eq!(v[1].name, Some(String::new()));
+        assert!(!v[1].has_windows_boot);
+    }
+
+    #[test]
+    fn esp_prefers_windows_then_free_space() {
+        let v = testfx::esps("two-esp");
+        // p1 holds bootmgfw (and is nearly full); p5 is empty and bigger.
+        let d = pick_esp(&v).unwrap();
+        assert_eq!(d.node, "/dev/vda1");
     }
 }

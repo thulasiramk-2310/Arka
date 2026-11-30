@@ -1,0 +1,18 @@
+[
+  {
+    "node": "/dev/vda1",
+    "partuuid": "a4a40000-0000-4000-8000-000000000201",
+    "name": "EFI System Partition",
+    "size_bytes": 104857600,
+    "free_bytes": 4775936,
+    "files": {
+      "EFI/Boot/bootx64.efi": "f0573c79157392b2e3992bc8621edea171eb7d85240587bee5d951ca514e8567",
+      "EFI/HP/BIOS/Current/Current.bin": "a7da005682b9c882670ded06eb6295d4dcdaee032cfaffc734e1b08637dcff74",
+      "EFI/HP/BIOS/New/New.bin": "f67996acbd7a372781c0247ed600628ddf7ec002bcb19c2541b1a045801dca65",
+      "EFI/HP/SystemDiags/diags.efi": "b8735a512d7e60e51c1d973e258d2df6503ddbcd1f1bb69cc2d4248dec1f6e4b",
+      "EFI/HP/devFW/fw.cab": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "EFI/HP/filler.bin": "b80e717f952c9ee73a03ebeaa9fa3f760ec26945e967704f9d0c51fba341e18e",
+      "EFI/Microsoft/Boot/bootmgfw.efi": "f0573c79157392b2e3992bc8621edea171eb7d85240587bee5d951ca514e8567"
+    }
+  }
+]
