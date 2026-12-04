@@ -244,7 +244,7 @@ fi
 awk '/^  booted:/{b=1} /^  rollback:/{b=0} b && /imageDigest: sha256:/{f=1} END{exit !f}' "$OUT/installed-system.txt" || fail "bootc status did not report a booted image"
 grep -q "Windows" "$OUT/installed-system.txt" || fail "no Windows entry in custom.cfg"
 # The disk's keys: the TPM one (hp100) or the passphrase, and the recovery key; no other (the one-time key is gone).
-keys=$(awk '/^SLOT/{k=1; next} k && NF==2{print $2}' "$OUT/installed-system.txt" | sort | tr '\n' ' ')
+keys=$(awk '/^SLOT/{k=1; next} /^efi-mount:/{k=0} k && NF==2{print $2}' "$OUT/installed-system.txt" | sort | tr '\n' ' ')
 [ "$keys" = "$KEYS" ] || fail "the disk's keys are '$keys', not '$KEYS'"
 how="$([ "$TPMPIN" = 1 ] && echo 'TPM + PIN' || echo passphrase)"
 
