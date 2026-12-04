@@ -436,6 +436,42 @@ pub fn apply(p: &Plan) -> Result<Outcome, String> {
     install_and_finish(p, &root_dev, &boot, &esp, &esp_partuuid, root_partuuid.as_deref(), luks_uuid.as_deref(), recovery_key, &mut cleanup)
 }
 
+/// Installs the boot files on ArkaOS's own EFI partition. bootc runs bootupd with the disk, and
+/// bootupd 0.3 then picks the disk's first EFI partition: Windows' one. Run with no device,
+/// bootupd uses the EFI partition mounted at <root>/boot/efi instead, which here is ArkaOS's.
+/// The installed system mounts that partition at /boot/efi too (fstab), because bootupd's
+/// updates otherwise write to every EFI partition on the disk.
+fn install_boot_files_own_esp(esp: &str) -> Result<(), String> {
+    // bootc remounted the root and /boot read-only when it finished.
+    run::stdout("mount", &["-o", "remount,rw", TARGET])?;
+    run::stdout("mount", &["-o", "remount,rw", &format!("{TARGET}/boot")])?;
+    let deploy = deployment_dir()?;
+    run::stream("bootupctl", &["backend", "install", "--write-uuid", "--component", "EFI", "--src-root", &deploy, TARGET])?;
+    let uuid = run::stdout("blkid", &["-s", "UUID", "-o", "value", esp])?.trim().to_string();
+    if uuid.is_empty() || !uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Err(format!("could not read the EFI partition's UUID ({uuid:?})"));
+    }
+    let fstab = format!("{deploy}/etc/fstab");
+    let mut f = std::fs::OpenOptions::new().append(true).open(&fstab).map_err(|e| format!("could not open {fstab}: {e}"))?;
+    writeln!(f, "UUID={uuid} /boot/efi vfat umask=0077,shortname=winnt 0 2").map_err(|e| format!("could not write {fstab}: {e}"))?;
+    log(&format!("installed the boot files on EFI partition {esp} and added it to /etc/fstab at /boot/efi"));
+    Ok(())
+}
+
+/// The one deployment bootc made: <root>/ostree/deploy/<stateroot>/deploy/<checksum>.<n>.
+fn deployment_dir() -> Result<String, String> {
+    let mut found = Vec::new();
+    for st in std::fs::read_dir(format!("{TARGET}/ostree/deploy")).map_err(|e| e.to_string())?.flatten() {
+        if let Ok(ds) = std::fs::read_dir(st.path().join("deploy")) {
+            found.extend(ds.flatten().map(|d| d.path()).filter(|d| d.is_dir()));
+        }
+    }
+    match found.as_slice() {
+        [one] => Ok(one.to_string_lossy().into_owned()),
+        _ => Err(format!("expected one deployment, found {}", found.len())),
+    }
+}
+
 fn mount_all(root_dev: &str, boot: &str, esp: &str, c: &mut Cleanup) -> Result<(), String> {
     std::fs::create_dir_all(TARGET).map_err(|e| e.to_string())?;
     run::stdout("mount", &[root_dev, TARGET])?;
@@ -501,7 +537,11 @@ fn install_and_finish(p: &Plan, root_dev: &str, boot: &str, esp: &str, esp_partu
     }
     kargs.push(format!("rd.vconsole.keymap={}", p.keymap));
     kargs.push(format!("vconsole.keymap={}", p.keymap));
-    let common = ["install", "to-filesystem", "--skip-fetch-check", "--bootloader", "grub", "--target-imgref", &p.target_imgref];
+    // With its own EFI partition ArkaOS installs the boot files itself, after bootc (see
+    // install_boot_files_own_esp); bootc would put them on the disk's first EFI partition.
+    let own_esp = matches!(p.esp_choice, Some(EspChoice::New { .. }));
+    let bootloader = if own_esp { "none" } else { "grub" };
+    let common = ["install", "to-filesystem", "--skip-fetch-check", "--bootloader", bootloader, "--target-imgref", &p.target_imgref];
     let karg_args = kargs.iter().flat_map(|k| ["--karg".to_string(), k.clone()]);
     if p.image.starts_with("oci:") {
         // The live ISO: the image is an OCI directory on the ISO and this system is that
@@ -525,6 +565,9 @@ fn install_and_finish(p: &Plan, root_dev: &str, boot: &str, esp: &str, esp_partu
         args.push("/target".into());
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         run::stream("podman", &refs)?;
+    }
+    if own_esp {
+        install_boot_files_own_esp(esp)?;
     }
 
     step("verify");
