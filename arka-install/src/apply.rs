@@ -256,13 +256,13 @@ pub fn with_fallback(existing: &str, root_partuuid: Option<&str>) -> Result<Stri
     let windows = "    if search --no-floppy --file --set=arka_windows /EFI/Microsoft/Boot/bootmgfw.efi; then\n      chainloader ($arka_windows)/EFI/Microsoft/Boot/bootmgfw.efi\n      boot\n    fi\n";
     match root_partuuid {
         None => {
-            out.push_str("if [ -n \"${BOOT_UUID}\" ]; then\n  if search --no-floppy --fs-uuid --set=arka_boot_probe \"${BOOT_UUID}\"; then\n    true\n  else\n");
+            out.push_str("if [ -n \"${BOOT_UUID}\" ]; then\n  if search --no-floppy --fs-uuid --set=arka_boot_probe \"${BOOT_UUID}\"; then\n    set arka_found=1\n  else\n");
             out.push_str(windows);
             out.push_str("  fi\nfi\n");
         }
         Some(u) => {
             out.push_str(&format!(
-                "if [ -n \"${{BOOT_UUID}}\" ]; then\n  set arka_gone=\n  if search --no-floppy --fs-uuid --set=arka_boot_probe \"${{BOOT_UUID}}\"; then\n    true\n  else\n    set arka_gone=1\n  fi\n  if search --no-floppy --part-uuid --set=arka_root_probe {u}; then\n    true\n  else\n    set arka_gone=1\n  fi\n  if [ -n \"${{arka_gone}}\" ]; then\n"
+                "if [ -n \"${{BOOT_UUID}}\" ]; then\n  set arka_gone=\n  if search --no-floppy --fs-uuid --set=arka_boot_probe \"${{BOOT_UUID}}\"; then\n    set arka_found=1\n  else\n    set arka_gone=1\n  fi\n  if search --no-floppy --part-uuid --set=arka_root_probe {u}; then\n    set arka_found=1\n  else\n    set arka_gone=1\n  fi\n  if [ -n \"${{arka_gone}}\" ]; then\n"
             ));
             out.push_str(windows);
             out.push_str("  fi\nfi\n");
@@ -441,12 +441,19 @@ pub fn apply(p: &Plan) -> Result<Outcome, String> {
 /// bootupd uses the EFI partition mounted at <root>/boot/efi instead, which here is ArkaOS's.
 /// The installed system mounts that partition at /boot/efi too (fstab), because bootupd's
 /// updates otherwise write to every EFI partition on the disk.
-fn install_boot_files_own_esp(esp: &str) -> Result<(), String> {
+fn install_boot_files_own_esp(esp: &str, disk: &str) -> Result<(), String> {
     // bootc remounted the root and /boot read-only when it finished.
     run::stdout("mount", &["-o", "remount,rw", TARGET])?;
     run::stdout("mount", &["-o", "remount,rw", &format!("{TARGET}/boot")])?;
     let deploy = deployment_dir()?;
     run::stream("bootupctl", &["backend", "install", "--write-uuid", "--component", "EFI", "--src-root", &deploy, TARGET])?;
+    // bootupctl creates the firmware entry only when it is told the disk, and then it may pick
+    // another EFI partition on it (Windows'). Create the entry for ours, by partition number.
+    let partn = run::stdout("lsblk", &["-dno", "PARTN", esp])?.trim().to_string();
+    if partn.is_empty() || !partn.chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!("could not read the EFI partition's number ({partn:?})"));
+    }
+    run::stream("efibootmgr", &["--create", "--disk", disk, "--part", &partn, "--loader", "\\EFI\\fedora\\shimx64.efi", "--label", "ArkaOS"])?;
     let uuid = run::stdout("blkid", &["-s", "UUID", "-o", "value", esp])?.trim().to_string();
     if uuid.is_empty() || !uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
         return Err(format!("could not read the EFI partition's UUID ({uuid:?})"));
@@ -567,7 +574,7 @@ fn install_and_finish(p: &Plan, root_dev: &str, boot: &str, esp: &str, esp_partu
         run::stream("podman", &refs)?;
     }
     if own_esp {
-        install_boot_files_own_esp(esp)?;
+        install_boot_files_own_esp(esp, &p.disk.path)?;
     }
 
     step("verify");
