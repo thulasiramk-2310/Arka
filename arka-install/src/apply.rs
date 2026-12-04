@@ -737,10 +737,9 @@ fn hash_tree(path: &std::path::Path, root: &str, out: &mut std::collections::BTr
     }
 }
 
+// No insmod: Fedora's signed GRUB has part_gpt, fat and chain built in, and with Secure Boot on
+// it refuses to load modules ("prohibited by secure boot policy").
 const WINDOWS_ENTRY: &str = "# Added by the ArkaOS installer: Windows, when its boot manager is on any disk.
-insmod part_gpt
-insmod fat
-insmod chain
 if search --no-floppy --file --set=windows /EFI/Microsoft/Boot/bootmgfw.efi; then
   menuentry 'Windows' --class windows --class os {
     set root=$windows
