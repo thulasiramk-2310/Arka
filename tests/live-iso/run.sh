@@ -231,8 +231,16 @@ vm installed "${TPM_ARGS[@]}"
 unlock installed "secret"
 log "installed system up"
 sleep 30; shot installed-3-running
-S 'bootc status; echo; cat /proc/cmdline; echo; findmnt /sysroot; echo; efibootmgr -v; echo; cat /boot/grub2/custom.cfg; echo; mokutil --sb-state; systemctl is-system-running; echo; systemd-cryptenroll "$(blkid -t TYPE=crypto_LUKS -o device)"' \
+S 'bootc status; echo; cat /proc/cmdline; echo; findmnt /sysroot; echo; efibootmgr -v; echo; cat /boot/grub2/custom.cfg; echo; mokutil --sb-state; systemctl is-system-running; echo; systemd-cryptenroll "$(blkid -t TYPE=crypto_LUKS -o device)"; echo "efi-mount: $(findmnt -n -o SOURCE /boot/efi)"; bootupctl status; ls -Z /boot/bootupd-state.json' \
   > "$OUT/installed-system.txt" 2>&1 || true
+# bootupd must know its EFI component (its updates rely on that state), and with its own EFI
+# partition ArkaOS keeps that partition at /boot/efi: bootupd's updates use a mounted ESP and would
+# otherwise write to every EFI partition on the disk, Windows' one included.
+grep -q "^Component EFI" "$OUT/installed-system.txt" || fail "bootupctl status shows no EFI component"
+if [ "$MODE" = new ]; then
+  grep -qx "efi-mount: $ESPNODE" "$OUT/installed-system.txt" || fail "/boot/efi is not ArkaOS's own EFI partition $ESPNODE: $(grep efi-mount "$OUT/installed-system.txt")"
+  pass "/boot/efi is ArkaOS's own EFI partition ($ESPNODE)"
+fi
 awk '/^  booted:/{b=1} /^  rollback:/{b=0} b && /imageDigest: sha256:/{f=1} END{exit !f}' "$OUT/installed-system.txt" || fail "bootc status did not report a booted image"
 grep -q "Windows" "$OUT/installed-system.txt" || fail "no Windows entry in custom.cfg"
 # The disk's keys: the TPM one (hp100) or the passphrase, and the recovery key; no other (the one-time key is gone).
@@ -255,7 +263,8 @@ tpm_on
 vm installed2 "${TPM_ARGS[@]}"
 unlock installed2 "secret"
 method=grub2-reboot
-if S 'grub2-reboot Windows' > "$OUT/grub2-reboot.txt" 2>&1; then
+# /boot is mounted read-only on ArkaOS: grub2-reboot writes /boot/grub2/grubenv.
+if S 'mount -o remount,rw /boot && grub2-reboot Windows' > "$OUT/grub2-reboot.txt" 2>&1; then
   S 'systemctl reboot' 2>/dev/null || true
   t=$(marker_wait "$OUT/installed2-serial.log" 120) || t=""
 else
