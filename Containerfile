@@ -119,6 +119,7 @@ COPY systemd/greenboot-set-rollback-trigger.service.d/10-arkaos-stop-at-shutdown
 COPY greenboot/40-arkaos-services.sh /usr/lib/greenboot/check/required.d/40-arkaos-services.sh
 COPY arka-apply-look /usr/libexec/arka-apply-look
 COPY arka-wallpaper /usr/libexec/arka-wallpaper
+COPY autostart/arka-wallpaper-location.desktop /etc/xdg/autostart/arka-wallpaper-location.desktop
 COPY convert/arka-convert /usr/bin/arka-convert
 COPY apps/arka-install /usr/bin/arka
 COPY arka-install/org.arkaos.install.policy /usr/share/polkit-1/actions/org.arkaos.install.policy
