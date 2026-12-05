@@ -14,7 +14,9 @@
 # Applies colours, Plasma style and icons only, not a whole global theme, so
 # Arka icons/cursor/sounds stay. A wallpaper the user picked themselves (Settings
 # records it in ~/.config/arkaos/wallpaper) is kept; otherwise the matching
-# ArkaOS wallpaper is used. The login screen is system-wide and needs an
+# ArkaOS wallpaper is used (the Peaks that change through the day with the green
+# accent; arka-wallpaper decides, and keeps a wallpaper chosen in Plasma's own
+# dialog). The login screen is system-wide and needs an
 # administrator, so it is not changed here.
 set -u
 
@@ -30,9 +32,9 @@ case "$ACCENT" in
     *) echo "usage: arka-apply-look light|dark [green|blue]" >&2; exit 2 ;;
 esac
 if [ "$ACCENT" = blue ]; then
-    SUFFIX=-blue SCHEME_TAIL=Blue ACCENT_RGB="79,134,255"
+    SCHEME_TAIL=Blue ACCENT_RGB="79,134,255"
 else
-    SUFFIX= SCHEME_TAIL= ACCENT_RGB="77,180,145"
+    SCHEME_TAIL= ACCENT_RGB="77,180,145"
 fi
 
 # Remember the current Plasma style and icons: the panel only needs restarting
@@ -50,9 +52,9 @@ set_icons() {
         kwriteconfig6 --file kdeglobals --group Icons --key Theme "$1"
 }
 
-WALL=/usr/share/arka/wallpapers/default-$LOOK$SUFFIX.png
+# A wallpaper the user picked in Settings is recorded here; empty or one of ours means not picked.
 CUSTOM=$(cat "$HOME/.config/arkaos/wallpaper" 2>/dev/null || true)
-case "$CUSTOM" in ""|/usr/share/arka/wallpapers/default*) DESK_WALL=$WALL ;; *) DESK_WALL=$CUSTOM ;; esac
+case "$CUSTOM" in /usr/share/arka/wallpapers/default*) CUSTOM= ;; esac
 
 if [ "$LOOK" = light ]; then
     plasma-apply-colorscheme ArkaOSLight$SCHEME_TAIL >/dev/null 2>&1 || true
@@ -121,5 +123,10 @@ if [ "$before" != "$after" ]; then
         sleep 0.5
     done
 fi
-[ -f "$DESK_WALL" ] && plasma-apply-wallpaperimage "$DESK_WALL" >/dev/null 2>&1
+if [ -n "$CUSTOM" ]; then
+    [ -f "$CUSTOM" ] && plasma-apply-wallpaperimage "$CUSTOM" >/dev/null 2>&1
+else
+    # The ArkaOS wallpaper (the Peaks that change through the day with the green accent).
+    /usr/libexec/arka-wallpaper apply "$ACCENT" "$LOOK" >/dev/null 2>&1
+fi
 exit 0

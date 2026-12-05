@@ -33,5 +33,8 @@ if [ -f "$LAYOUT" ] && ! grep -q -e "org.arkaos.launcher" -e "org.kde.plasma.kic
         string:"$(cat "$LAYOUT")" 2>/dev/null || true
 fi
 
+# Fill in the dynamic wallpaper's sunrise/sunset place from the time zone (offline).
+/usr/libexec/arka-wallpaper location
+
 # One-shot: remove the autostart entry so this never runs again.
 rm -f "$HOME/.config/autostart/arka-plasma-firstrun.desktop"
