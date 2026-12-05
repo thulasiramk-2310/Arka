@@ -555,9 +555,11 @@ COPY wallpapers/arkawm/ /usr/share/wallpapers/
 # four lightings are also installed as plain wallpapers. The plugin's automatic
 # location is off by default because it asks the system location service, which
 # can look the computer up over the network; arka-wallpaper fills the
-# coordinates from the time zone instead. Frame order in the AVIF: night,
-# morning, day, evening.
+# coordinates from the time zone instead. As shipped, the plugin also starts
+# that service every time the wallpaper loads, even with automatic location off;
+# patch-location.py stops that. Frame order in the AVIF: night, morning, day, evening.
 COPY wallpapers/dynamic/arka-peaks.avif /tmp/arka-peaks.avif
+COPY wallpapers/dynamic/patch-location.py /tmp/patch-location.py
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q plasma-wallpapers-dynamic ImageMagick ImageMagick-heic && \
     d=/usr/share/wallpapers/ArkaOS-Peaks && mkdir -p $d/contents/images && \
     cp /tmp/arka-peaks.avif $d/contents/images/dynamic.avif && \
@@ -568,13 +570,14 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
       magick "/tmp/arka-peaks.avif[$n]" -quality 92 $d/contents/images/3840x2160.jpg && \
       printf '{"KPlugin":{"Id":"ArkaOS-Peaks-%s","Name":"ArkaOS Peaks, %s","License":"GPL-3.0-or-later","Authors":[{"Name":"ArkaOS"}]}}\n' "$name" "$name" > $d/metadata.json || exit 1; \
     done && \
+    python3 -I /tmp/patch-location.py /usr/share/plasma/wallpapers/com.github.zzag.dynamic/contents/ui && \
     k=/usr/share/plasma/wallpapers/com.github.zzag.dynamic/contents/config/main.xml && \
     python3 -I -c "import re,sys; p=sys.argv[1]; s=open(p).read(); s,n=re.subn(r'(<entry name=\"AutoDetectLocation\".*?<default>)true(</default>)', r'\1false\2', s, flags=re.S); assert n==1; open(p,'w').write(s)" $k && \
     python3 -I -c "import sys,xml.etree.ElementTree as E; ns={'k':'http://www.kde.org/standards/kcfg/1.0'}; es=[e for e in E.parse(sys.argv[1]).iter() if e.tag.endswith('entry') and e.get('name')=='AutoDetectLocation']; assert len(es)==1 and es[0].find('k:default',ns).text.strip()=='false', 'AutoDetectLocation default is not false'" $k && \
     for p in ArkaOS-Peaks/contents/images/dynamic.avif ArkaOS-Peaks-Night/contents/images/3840x2160.jpg ArkaOS-Peaks-Morning/contents/images/3840x2160.jpg ArkaOS-Peaks-Day/contents/images/3840x2160.jpg ArkaOS-Peaks-Evening/contents/images/3840x2160.jpg; do \
       test -s /usr/share/wallpapers/$p && test -s /usr/share/wallpapers/${p%%/*}/metadata.json || exit 1; \
     done && \
-    rm /tmp/arka-peaks.avif && \
+    rm /tmp/arka-peaks.avif /tmp/patch-location.py && \
     dnf remove -y -q ImageMagick ImageMagick-heic && \
     rpm -q plasma-wallpapers-dynamic
 
