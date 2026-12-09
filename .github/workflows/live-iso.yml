@@ -6,7 +6,8 @@ name: Live ISO
 #
 # On test/* branches the image is the one the Image workflow built from the same commit
 # (handed over as an artifact, so it is built once, not twice; it is not published), and the
-# ISO is kept as a downloadable artifact for a few days. Not yet run on master.
+# ISO is kept as a downloadable artifact for a few days. Elsewhere (master, or a manual run on
+# another branch) the job builds the image itself, because only test/* runs hand the image over.
 
 on:
   push:
@@ -83,6 +84,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # image.yml uploads arka-build-image only on test/* branches; on master it publishes to ghcr
+          # instead, so waiting there ends in an error. Build the image here outside test/*.
+          case "$GITHUB_REF_NAME" in
+            test/*) ;;
+            *) echo "Not a test/* branch: building the image here."; exit 0 ;;
+          esac
           for i in $(seq 1 20); do
             run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/image.yml/runs?head_sha=$GITHUB_SHA&per_page=1" \
                   --jq '.workflow_runs[0].id // empty')
