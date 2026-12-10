@@ -32,10 +32,10 @@ setting is in place. It does not mean your apps or your network traffic are
 private.
 
 > **Read this first.** ArkaOS is a developer preview. Don't rely on it to
-> protect anything important yet. It has booted on one real laptop, the
-> installer has only been tested in a VM, and nothing here is a security
-> guarantee. See the [threat model](docs/THREAT-MODEL.md) and
-> [SECURITY.md](SECURITY.md).
+> protect anything important yet. It has run on one real laptop, where our
+> installer put it next to Windows; everything else about the installer was
+> tested in VMs. Nothing here is a security guarantee. See the
+> [threat model](docs/THREAT-MODEL.md) and [SECURITY.md](SECURITY.md).
 
 ## Developer Preview 1
 
@@ -71,7 +71,8 @@ rollback and installer results (2026-10-11 and 2026-10-12) are written up in
 [Release Validation](docs/RELEASE-VALIDATION.md). The other dated results come
 from our own test sessions and are not all recorded in a repo document. Everything
 here was tested in a VM between 2026-10-11 and 2026-11-01 unless it says otherwise. Changes from 2026-11-02
-are source only: we have not seen them in a booted ArkaOS VM. "Not yet on hardware" means
+are source only: we have not seen them in a booted ArkaOS VM. Items from 2026-11-28 and 2026-11-29 say
+how each was checked: automated tests in this repository, or a VM. "Not yet on hardware" means
 exactly that: we haven't tried it.
 
 ### Real hardware
@@ -87,13 +88,37 @@ exactly that: we haven't tried it.
   Capsule's user-level Flathub setup were fixed in the source. None of these is
   confirmed on the laptop yet. A Capsule install from Flathub did complete in a
   VM.
+- **Installed next to Windows on that laptop (2026-11-21).** The Arka Install
+  live ISO started with Secure Boot on and installed ArkaOS, encrypted with a
+  passphrase, into free space on a laptop that has Windows 11 Home (no
+  BitLocker). Windows still starts. Two problems found there are fixed in the
+  source and have not been tried on the laptop again: Restart on the
+  installer's last page did nothing once the stick was out, and the laptop's
+  firmware kept Windows first in its boot order, so the last page now says how
+  to change it. Not tried on hardware: BitLocker, unlocking with the TPM chip,
+  any other computer.
 - **arka-pulse.** A read-only *System Health* view (`org.arka.pulse`, like
   `arkad`). It only watches, and it says what it can't measure yet. See the
   [design](docs/RELIABILITY-ARKA-PULSE.md).
 
 ### Installing, updating, rolling back
 
-- **Installer ISO with disk encryption (first version).** `scripts/make-iso.sh`
+- **Arka Install, a live ISO with our own installer.** `arka-install` (the disk
+  planner and the steps that write) and `arka-shell/arka-install-ui` (the
+  screens). Next to Windows it uses only free space and leaves the existing
+  partitions as they are; if there is not enough room, it says how to make
+  some in Windows. It can also install on an empty disk or erase a whole disk.
+  It shows the plan before writing anything. The disk is encrypted with LUKS2,
+  unlocked either by a passphrase or by the TPM chip with a PIN (bound to
+  PCR 7), and a recovery key is shown at the end. The ISO carries the image it
+  installs. `.github/workflows/live-iso.yml` builds it and runs a test in a VM
+  with Secure Boot on: install next to a made-up Windows disk, check that
+  Windows' partitions, data and boot file are unchanged, start the installed
+  system with the PIN, then again without the TPM using the recovery key. That
+  workflow runs on `test/*` branches and has not yet run on `master`. On
+  hardware: the one install above, with a passphrase. The ISO is not
+  published.
+- **Earlier installer ISO (Anaconda), before Arka Install.** `scripts/make-iso.sh`
   builds an installer from the image using Fedora's installer (Anaconda), set up
   in `installer/config.toml`. You pick the disk, nothing is written before
   "Begin Installation", and the disk is encrypted (LUKS2) by default. ArkaOS
@@ -143,6 +168,13 @@ exactly that: we haven't tried it.
     [greenboot-rs#218](https://github.com/fedora-iot/greenboot-rs/issues/218)).
     USB images have no separate `/boot` and rely on the fix.
 
+- **Rollback also when ArkaOS's own services fail (2026-11-29).** A new
+  start-up check (`greenboot/40-arkaos-services.sh`) waits up to 120 seconds
+  for `arkad`, `firewalld` and, after setup, `sddm` to be running. If one has
+  failed or is missing, that boot counts as failed, so the three-boot rule
+  above applies. Checked by automated tests with a fake `systemctl`
+  (`scripts/test-greenboot-check.py`). Not tried on hardware.
+
 ### Privacy and security
 
 - **Privacy Dashboard without a score.** It lists each setting as *Configured*
@@ -159,6 +191,41 @@ exactly that: we haven't tried it.
   (some hotels and sign-in pages), the dashboard notices that names aren't
   resolving and offers to allow unencrypted DNS **on that network only**. It then
   shows *Off on this network*, and other networks stay strict.
+- **A different made-up hardware address on each Wi-Fi network (2026-11-28).**
+  NetworkManager now uses one made-up address per Wi-Fi network name
+  (`stable-ssid`), the same each time you come back to that network. On cable
+  it is a new address for each connection. Before, Wi-Fi used a new address
+  at every connection. Networks with different names see different addresses;
+  the same network sees the same one. `arkad` checks for the new setting; the
+  config text is covered by an automated test. Not tried on a real Wi-Fi network or on hardware.
+- **Encrypted DNS: sign-in pages and unreachable servers (2026-11-28 and
+  2026-11-29).** When a network shows a sign-in page, the tray offers to pause
+  encrypted DNS for that connection until the sign-in is done, then puts it
+  back. When lookups to the DNS server fail on a network, the dashboard says so
+  and says what allowing unencrypted DNS on that network would show it.
+  Covered by automated tests in the repository. Not tried on hardware or with a real hotel or
+  cafe network.
+- **mDNS off by default, with a Settings switch (2026-11-29).** The avahi
+  service is switched off in the image, so the computer does not announce its
+  name on the network. Settings › Internet has a switch, "Let devices on this
+  network find this computer", that turns avahi on and lets mDNS in through the
+  firewall zone. Covered by automated tests with fake commands. In a 6-minute
+  idle capture in a VM on 2026-11-29 with the switch off, no mDNS packets were
+  sent.
+- **Sign-in page check switch (2026-11-29).** NetworkManager asks a Fedora web
+  address over plain HTTP at connect and every 5 minutes to find out whether a
+  network needs a sign-in page. Settings › Internet has a switch to turn it
+  off; with it off, ArkaOS does not detect sign-in pages. Covered by automated
+  tests. In the same VM capture with it off, that request was not seen.
+- **The computer name is no longer sent in DHCP (2026-11-29).** The address
+  request to the network's router leaves the computer name out, for IPv4 and
+  IPv6. In a VM capture the IPv4 requests did not carry it; the IPv6 setting
+  was not captured.
+- **A list of what ArkaOS sends over the network (2026-11-29).**
+  [docs/NETWORK-TRAFFIC.md](docs/NETWORK-TRAFFIC.md) lists each kind of idle
+  traffic, where it goes, what it shows and whether you can turn it off. It
+  comes from two 6-minute captures in QEMU and leaves out Firefox, the App
+  Library, other apps and bootc's update check.
 - **Kernel hardening.** Stricter kernel boot options (memory wiping, lockdown in
   integrity mode, and others) and some runtime settings. User namespaces stay
   on, because Firefox's sandbox and Flatpak need them.
@@ -270,6 +337,15 @@ exactly that: we haven't tried it.
   a blue ring, field, button and logo (Dark look). The Light look with Blue was built but the login screen for
   it was not seen. On 2026-11-02 the green was softened to `#4DB491`; that colour has not been seen on a
   screen yet.
+- **The Peaks wallpaper, lit through the day (2026-12-05).** With the green accent the desktop shows the
+  ArkaOS Peaks in four lights (morning, day, evening, night) and blends between them as the sun moves, using
+  Fedora's `plasma-wallpapers-dynamic`. Sunrise and sunset are estimated offline from the time zone you picked
+  (one place per time zone). The wallpaper's own automatic location is off, and a small patch stops it from
+  starting the location service while it is off. Each of the four is also a still picture in Plasma's
+  wallpaper list, and Settings › Appearance › Reset brings the Peaks back. Blue keeps its own wallpapers.
+  Checked in a VM on a fresh install: the mood at the time of day, a time-zone change, accent and look
+  switches, a picture you picked being kept, Reset, and the location service not starting. At first login
+  the previous wallpaper shows for a few seconds before the Peaks. Not tried on hardware.
 - **Time zone step in setup.** You pick a time zone by typing any part of its name ("Berlin" finds
   Europe/Berlin), with a live clock line for the zone you chose. It is applied after the reboot. A VM check on
   2026-11-01 found that typing "Berlin" listed nothing; that was fixed and checked in a fresh VM the same day.
@@ -360,6 +436,13 @@ exactly that: we haven't tried it.
   outside it. WebM trimming was checked on the build machine. The other sound and
   video formats were not tested. Not yet on hardware.
 
+- **Converters no longer see your home folder (2026-11-29).** The sandbox that
+  runs converting, shrinking and cleaning now hides `/home` and the other
+  places files live (`/root`, `/media`, `/mnt` and the folders they link to)
+  behind empty folders, then adds back only the files the job needs. Before,
+  a converter could read all of your home folder. Covered by automated tests
+  (`scripts/test-arka-convert.py`). Not tried on hardware.
+
 ### For developers
 
 - **VARA and Git.** Under *Advanced options*, setup can install
@@ -372,9 +455,23 @@ exactly that: we haven't tried it.
   (2026-10-20). v0.4.5 passed VARA's tests on Linux, macOS and Windows and a Hub and merge test on
   its published files on 2026-11-03, but has not yet been booted in ArkaOS. Not yet on hardware.
 - **Toolbx.** Toolbx gives you a Fedora container for command-line tools; it shares your home folder and is not a sandbox. Creating a container, running commands in it, `dnf install` inside it and the shared home folder were tested in a VM on 2026-11-29. Not yet on hardware.
+- **distrobox.** Added to the image next to Toolbx, for containers of other
+  distributions. [Where to install what](docs/INSTALLING-SOFTWARE.md) shows
+  the commands and what we ran (a Fedora image). Not tried on hardware.
+- **Flathub at first login (2026-11-29).** A user service adds Flathub as that
+  account's Flatpak remote once, from a file shipped in the image, so no
+  download is needed for it. It tries again at the next login if it fails and
+  does not re-add Flathub after you remove it. Covered by automated tests with
+  a fake `flatpak`. Not tried on hardware.
+- **Where to install what.** [docs/INSTALLING-SOFTWARE.md](docs/INSTALLING-SOFTWARE.md)
+  says when to use the App Library, a toolbox or distrobox container, or
+  `rpm-ostree install` (only checked to resolve a package; we have not tested
+  how layered packages behave across updates).
+- **Early warning for Fedora 45 and 46 (2026-11-28).** A weekly CI job builds
+  the image on Fedora 45 and the Fedora 46 tag. It publishes and signs nothing.
 
-Still a developer preview: the installer is new and VM-tested only, we have one
-hardware data point, and the known rough edges are in the release validation notes and the field notes.
+Still a developer preview: the installer is new (VM tests, and one install next
+to Windows on one laptop), we have one hardware data point, and the known rough edges are in the release validation notes and the field notes.
 
 ---
 
@@ -401,9 +498,16 @@ real home, except `~/Downloads` and its own profile folder
 there), which the browser can read and write. "New window that forgets when
 closed" in Firefox's menu binds no profile folder, so that window keeps no
 bookmarks, logins or history (files it downloads still go to `~/Downloads`). It exposes a short list of system files plus the Wayland and audio sockets. Audio
-access can include microphone recording. The session D-Bus is hidden. Our
+access can include microphone recording. The host session D-Bus is hidden (see below for the file dialog). Our
 earlier isolation checks are in [PHASE4-SANDBOX.md](PHASE4-SANDBOX.md). Each
 release still needs to be tested again.
+
+Firefox now picks files through the desktop's own file dialog (2026-11-28).
+The sandbox gets a filtered D-Bus socket that allows only the file chooser
+portal and Firefox's own names, not the host's session bus. The filter has not
+been reviewed beyond our automated tests, which use a fake `bwrap`; the repository
+records no VM test of the dialog. A file you pick stays shared with the browser
+until you revoke it. The [threat model](docs/THREAT-MODEL.md) lists the limits.
 
 **The Permissions app edits Flatpak settings.** It changes the direct grants of
 installed Flatpak apps (network, audio, devices, home, Downloads, Wayland).
@@ -532,6 +636,7 @@ scripts/                 QA harnesses, make-disk.sh, make-iso.sh, flash-usb.sh
 | [Building](docs/BUILDING.md) | source to image to VM |
 | [Testing](docs/TESTING.md) | how we verify, the QA scripts, budgets |
 | [Installation](docs/INSTALLATION-ARCHITECTURE.md) | VM image, USB image and installer ISO (partly out of date) |
+| [Network traffic](docs/NETWORK-TRAFFIC.md) | what an idle ArkaOS sends over the network, measured in QEMU |
 | [Threat model](docs/THREAT-MODEL.md) | what ArkaOS does and does not protect against |
 | [Installing software](docs/INSTALLING-SOFTWARE.md) | App Library, toolbox and distrobox, and what is not included yet |
 | [Design System](arka-design-system/README.md) | tokens, typography, motion, components |
