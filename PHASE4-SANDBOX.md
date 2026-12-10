@@ -1,5 +1,10 @@
 # Phase 4 — Default-on Browser Sandboxing
 
+> **History.** The isolation proof and regression checks below were run in a VM on 8 June 2026,
+> when the ArkaOS image was built on CentOS Stream 10. ArkaOS is built on Fedora 44 bootc with
+> KDE Plasma now; this file does not record a repeat of these checks on that image. For the sandbox as it
+> ships today, see docs/ARCHITECTURE.md.
+
 ## Model
 
 Firefox is sandboxed via bubblewrap (bwrap) by default. The wrapper IS
