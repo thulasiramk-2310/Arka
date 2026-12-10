@@ -506,13 +506,21 @@ Containerfile            the OS: everything in the image is declared here
 arkad/                   privacy daemon (Rust, static musl)
 arka-pulse/              read-only System Health service
 arka-shell/              GTK4 first-party apps, shared design tokens and IPC types
-arka-design-system/      design spec v1.0: tokens, motion, components
+arka-design-system/      design spec v1.1: tokens, motion, components
 arka-icons/              icon theme          plymouth-theme-arkaos/   boot splash
 sddm-theme-arkaos/       login theme         desktop-files/           launcher entries
 plasma-launcher/         launcher panel      plasma-style/            popups and panel style
 panels/                  top bar on every screen
 crystal-dock/            dock patch and build
 convert/                 Convert to, edit and format wheel tools
+arka-agent/              local-model agent prototype (Rust); built and tested in CI, not in the image
+arka-install/            installer backend (Rust): disk probe, partition plan, bootc apply
+apps/                    `arka` command and the suggested Flathub app list
+arka-dock/               Plasma dock widget package
+kwin-scripts/            KWin script: Meta+D shows the desktop and keeps the dock
+plasma-brand/ plasma-quicksettings/ plasma-search/ plasma-spaces/ plasma-statuspill/
+                         Plasma panel widgets (wordmark, quick settings, search, desktops, privacy status)
+tests/live-iso/          end-to-end test of the installer ISO in a VM
 arkaos-firefox           sandbox wrapper     arkaos-firstboot         first-boot setup
 arka-plasma-firstrun     first-login branding one-shot
 arka-apply-look          Light/Dark switch (first login and Settings)
