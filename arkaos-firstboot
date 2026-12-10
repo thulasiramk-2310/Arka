@@ -217,16 +217,15 @@ if [[ $COLS -ge 80 ]]; then
         "      Asks for your password on every boot." \
         "      ${D}Better if others have physical access to this machine.${E}" \
         "" \
-        "   ${D}You can switch this on or off any time:${E}" \
-        "   ${D}Open ArkaOS Settings with  Super+S  on the desktop.${E}" \
+        "" \
+        "" \
         "" "" "" \
         "   ${D}[*] [*] [*]${E}"
 else
     draw_narrow "PREFERENCES  3/3" \
         "" \
         "   ${G}Y${E} = auto-login (no password prompt)" \
-        "   ${R}N${E} = ask password each boot" \
-        "   ${D}Change later: Super+S${E}" ""
+        "   ${R}N${E} = ask password each boot" ""
 fi
 printf "\n   Autologin [Y/n] > "
 read -r al_choice
@@ -292,19 +291,18 @@ if [[ $COLS -ge 80 ]]; then
         "   $al_note" \
         "" \
         "   ${D}Desktop shortcuts${E}" \
-        "   ${BL}Super+Enter${E}   open terminal" \
-        "   ${BL}Super+Space${E}   app launcher" \
-        "   ${BL}Super+B${E}       Firefox  ${D}(sandboxed)${E}" \
-        "   ${BL}Super+E${E}       file manager" \
-        "   ${BL}Super+S${E}       ArkaOS settings" \
-        "   ${BL}Super+1-9${E}     switch workspace" \
-        "" "" "" "" "" "" ""
+        "   ${BL}Meta${E}          app launcher" \
+        "   ${BL}Ctrl+Alt+T${E}    terminal" \
+        "   ${BL}Alt+Tab${E}       switch windows" \
+        "   ${BL}Meta+/${E}        all shortcuts" \
+        "   ${D}Meta is the Windows or Super key.${E}" \
+        "" "" "" "" "" "" "" ""
 else
     draw_narrow "ALL DONE! Welcome, ${C}${username}${E}" \
         "" "   $al_note" "" \
-        "   Super+Enter  terminal" \
-        "   Super+B      browser" \
-        "   Super+S      settings" ""
+        "   Meta        launcher" \
+        "   Ctrl+Alt+T  terminal" \
+        "   Meta+/      shortcuts" ""
 fi
 printf '\n   %sRebooting into your desktop in 5 seconds...%s\n\n' "$Y" "$E"
 sleep 5

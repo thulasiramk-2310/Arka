@@ -38,7 +38,7 @@ magick /tmp/shot.ppm shot.png
 ```
 
 sendkey gotchas: `_` = `shift-minus`, `[` = `bracket_left`, capitals =
-`shift-<letter>`. Serial login (ram/arkaos) is more reliable than sendkey for
+`shift-<letter>`. A serial login is more reliable than sendkey for
 anything longer than a password.
 
 GUI apps that shell out to hardware tools (bluetoothctl, brightnessctl) hang
@@ -54,6 +54,9 @@ Feature set is frozen. The work is now reliability, performance, consistency.
 Boots the image N times headless, records: reached graphical.target (y/n),
 time to graphical.target, failed units, arkad active. Any failure is a bug.
 Target: 100/100 clean boots before Developer Preview 1.
+It logs in over the serial console with the test account you created; set
+`QA_USER` and `QA_PASS` before running it, for example
+`QA_USER=tester QA_PASS=... scripts/qa-boot-loop.sh`.
 
 ### Memory budget
 
