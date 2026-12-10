@@ -13,6 +13,7 @@ TIMEOUT=120
 CODE=OVMF_CODE_4M_f44.qcow2
 VARS=OVMF_VARS_4M_f44.qcow2
 OUT=qa-results
+: "${QA_USER:?set QA_USER to the test VM account}" "${QA_PASS:?set QA_PASS to its password}"
 MON=4464   # dedicated monitor/serial ports so a dev VM can coexist
 SER=4465
 
@@ -22,9 +23,9 @@ echo "boot,result,secs_to_graphical,failed_units,arkad,notes" > "$CSV"
 
 # Serial expect helper: send a command after logging in, capture output.
 serial_cmd() {
-    # $1 = command;  logs in as ram/arkaos, runs it, prints output
-    python3 - "$1" <<'PYEOF'
-import socket, sys, time
+    # $1 = command;  logs in as $QA_USER (QA_PASS from the environment), runs it, prints output
+    QA_USER="$QA_USER" QA_PASS="$QA_PASS" python3 - "$1" <<'PYEOF'
+import os, socket, sys, time
 
 cmd = sys.argv[1]
 s = socket.create_connection(("localhost", 4465), timeout=10)
@@ -48,8 +49,8 @@ def send(line):
 send("")                       # wake the getty
 out = drain()
 if "login:" in out:
-    send("ram"); drain()
-    send("arkaos"); time.sleep(1.5); drain()
+    send(os.environ["QA_USER"]); drain()
+    send(os.environ["QA_PASS"]); time.sleep(1.5); drain()
 send(cmd + " ; echo QA_EOC")
 deadline = time.time() + 20
 buf = ""
