@@ -24,6 +24,8 @@ on:
       - "arka-network-settings"
       - "org.arkaos.network-settings.policy"
       - "scripts/test-network-settings.py"
+      - "scripts/test-arka-wallpaper.py"
+      - "arka-wallpaper"
       - "networkmanager/**"
       - "scripts/testdata/firewalld-zone-closed-listall.txt"
       - "plymouth-theme-arkaos/**"
@@ -60,6 +62,8 @@ on:
       - "arka-network-settings"
       - "org.arkaos.network-settings.policy"
       - "scripts/test-network-settings.py"
+      - "scripts/test-arka-wallpaper.py"
+      - "arka-wallpaper"
       - "networkmanager/**"
       - "scripts/testdata/firewalld-zone-closed-listall.txt"
       - "plymouth-theme-arkaos/**"
@@ -103,6 +107,8 @@ jobs:
         run: bash -n greenboot/40-arkaos-services.sh && shellcheck greenboot/40-arkaos-services.sh && python3 scripts/test-greenboot-check.py
       - name: Test the network settings helper's call order and failure paths with fake commands
         run: python3 scripts/test-network-settings.py
+      - name: Test the wallpaper helper's arguments and the place it picks from the time zone
+        run: bash -n arka-wallpaper && python3 -I scripts/test-arka-wallpaper.py
       - name: Test arka install (permission wording and the app list)
         run: python3 -I -m unittest discover -s apps -p 'test_*.py'
 
