@@ -12,8 +12,21 @@ ZONEINFO = "/usr/share/zoneinfo"
 FAILS = []
 
 
+# A stand-in for KDE's kreadconfig6, so the test does not depend on KDE being installed (CI runners lack it).
+# It reads one key from an INI file: kreadconfig6 --file F --group G --key K.
+FAKEBIN = tempfile.mkdtemp()
+with open(os.path.join(FAKEBIN, "kreadconfig6"), "w") as _f:
+    _f.write("""#!/bin/sh
+while [ $# -gt 0 ]; do case "$1" in --file) f=$2; shift 2;; --group) g=$2; shift 2;; --key) k=$2; shift 2;; *) shift;; esac; done
+[ -f "$f" ] || exit 0
+awk -v g="[$g]" -v k="$k" '$0==g{s=1;next} /^\\[/{s=0} s && index($0,k"=")==1{print substr($0,length(k)+2); exit}' "$f"
+""")
+os.chmod(os.path.join(FAKEBIN, "kreadconfig6"), 0o755)
+
+
 def run(args, env_extra=None, home=None):
     env = dict(os.environ)
+    env["PATH"] = FAKEBIN + os.pathsep + env.get("PATH", "")
     env.pop("ARKA_TZ", None)
     env["ARKA_ZONEINFO"] = ZONEINFO
     env["HOME"] = home or tempfile.mkdtemp()
