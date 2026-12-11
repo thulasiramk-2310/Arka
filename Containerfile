@@ -418,6 +418,11 @@ RUN rpm -e plasma-welcome && \
 
 # Arka icon theme (dark plates, green line glyphs; inherits breeze-dark).
 COPY arka-icons/ /usr/share/icons/Arka/
+# The start button, dock and menus name these icons, and an icon that only the Arka theme has
+# is not found when another icon theme is in use. hicolor is searched by every theme.
+RUN mkdir -p /usr/share/icons/hicolor/scalable/apps && \
+    cp /usr/share/icons/Arka/scalable/apps/arka-*.svg /usr/share/icons/hicolor/scalable/apps/ && \
+    { gtk-update-icon-cache -q -f /usr/share/icons/hicolor 2>/dev/null || true; }
 
 # The KDE spin already ships power profiles (tuned-ppd — same D-Bus API as
 # power-profiles-daemon, which CONFLICTS with it) plus kio-extras and
