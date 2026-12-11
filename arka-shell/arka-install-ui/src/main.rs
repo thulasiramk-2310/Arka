@@ -289,7 +289,7 @@ impl App {
         before.append(&label("Before you start", "ai-section"));
         before.append(&dot_line("Back up the files you can't lose. Installing changes a disk.", ""));
         before.append(&dot_line(
-            "If Windows uses BitLocker, save its recovery key first. Windows may ask for it once after ArkaOS is installed.",
+            "If Windows uses BitLocker or Device encryption, find its recovery key first (aka.ms/myrecoverykey, or where you saved it). Windows may ask for it after ArkaOS is installed.",
             "",
         ));
         before.append(&dot_line(
