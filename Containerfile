@@ -624,10 +624,18 @@ RUN test -f /etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop && \
 # anything is installed. Other registries keep Fedora's default policy.
 COPY cosign.pub /etc/pki/containers/arka.pub
 COPY containers/arka.yaml /etc/containers/registries.d/arka.yaml
+# The optional NVIDIA image (ghcr.io/thulasiramk-2310/arka-nvidia, see docs/NVIDIA-GPU.md) is a
+# separate repository, so it needs its own entries (a policy scope for "arka" does not cover it).
+# It is signed with the same key. `arka gpu enable` refuses if these entries are missing.
 RUN python3 -c 'import json; p="/etc/containers/policy.json"; c=json.load(open(p)); \
-c.setdefault("transports", {}).setdefault("docker", {})["ghcr.io/thulasiramk-2310/arka"] = \
-[{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/arka.pub", "signedIdentity": {"type": "matchRepository"}}]; \
+d=c.setdefault("transports", {}).setdefault("docker", {}); \
+[d.__setitem__("ghcr.io/thulasiramk-2310/" + n, [{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/arka.pub", "signedIdentity": {"type": "matchRepository"}}]) for n in ("arka", "arka-nvidia")]; \
 json.dump(c, open(p, "w"), indent=4)'
+# The public certificate of the ArkaOS kernel-module key. The default image only carries it so
+# `arka gpu enable` can ask for it to be enrolled before switching; nothing here loads or trusts
+# it by itself. The file must exist in the build context (strict on purpose: a missing key
+# should stop the build, not ship an image whose `arka gpu enable` has nothing to import).
+COPY keys/arka-kmod.der /usr/share/arkaos/keys/arka-kmod.der
 RUN chmod 755 /usr/libexec/arkaos-oobe-apply /usr/libexec/arka-plasma-firstrun
 
 # Touchpads scroll the content with the fingers ("natural" scrolling), as on
@@ -796,6 +804,12 @@ RUN for f in gcdmaster org.kde.contactprintthemeeditor org.kde.contactthemeedito
 # here if a later install brings them back. The same for KDE's stock wallpapers (about 300 MB):
 # ArkaOS ships its own, and nothing points at the stock ones.
 RUN ! rpm -qa --qf '%{NAME}\n' | grep -E '^(proj-data-|plasma-workspace-wallpapers$)'
+
+# The default image never contains or trusts RPM Fusion or NVIDIA's proprietary driver (that is the
+# separate arka-nvidia image). Fail here if a later install brings any of it in.
+RUN ! compgen -G '/etc/yum.repos.d/*rpmfusion*' >/dev/null && \
+    ! rpm -qa 'gpg-pubkey*' --qf '%{SUMMARY}\n' | grep -qi 'rpm fusion' && \
+    ! rpm -qa --qf '%{NAME}\n' | grep -E '^(kmod-nvidia|akmod-nvidia|xorg-x11-drv-nvidia|nvidia-kmod|rpmfusion-)'
 
 # Built binaries go in LAST: they change on every Rust edit, and anything after
 # a changed layer rebuilds. Units and configs that reference them are installed

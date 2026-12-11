@@ -3,3 +3,5 @@
 docker:
   ghcr.io/thulasiramk-2310/arka:
     use-sigstore-attachments: true
+  ghcr.io/thulasiramk-2310/arka-nvidia:
+    use-sigstore-attachments: true
