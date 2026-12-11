@@ -6,6 +6,7 @@
     arka search [WORDS]                list the apps ArkaOS suggests
     arka info APP                      show what APP can reach, change nothing
     arka list                          list the apps you installed
+    arka gpu status|enable|disable     the optional NVIDIA driver image (needs root)
 
 Apps come from Flathub and install for your account only, so no password is needed
 and nothing in the system image changes. The suggested list (/usr/share/arkaos/apps.json)
@@ -13,6 +14,9 @@ is a selection by ArkaOS, not an audit: nobody here has reviewed these apps' cod
 APP is a name from that list or a Flathub id such as org.videolan.VLC; an id that
 isn't on the list needs --any. Exit codes: 0 installed, 3 you said no, anything else failed. Flatpak permissions limit what an app can reach;
 they don't make an app safe.
+
+arka gpu switches this computer to ArkaOS's optional NVIDIA image and back. It is separate
+from the app commands above: it changes the system image, so it needs root (sudo arka gpu ...).
 """
 
 import configparser
@@ -237,7 +241,241 @@ def cmd_list(_args):
     print(out.strip() or "No apps installed with arka yet.")
 
 
-COMMANDS = {"install": cmd_install, "remove": cmd_remove, "search": cmd_search, "info": cmd_info, "list": cmd_list}
+# ---- arka gpu: the optional NVIDIA image -------------------------------------------------
+# Everything outside this process (bootc, mokutil, reboot, sysfs, files) goes through the
+# names below so tests can replace them. Nothing here runs unless the user types `arka gpu`.
+IMAGE_BASE = "ghcr.io/thulasiramk-2310/arka"
+IMAGE_NVIDIA = "ghcr.io/thulasiramk-2310/arka-nvidia"
+SYSFS = os.environ.get("ARKA_GPU_SYSFS", "/sys")
+CHECK_FILE = os.environ.get("ARKA_GPU_CHECK_FILE", "/var/lib/arkaos/nvidia-check.txt")
+CERT = os.environ.get("ARKA_GPU_CERT", "/usr/share/arkaos/keys/arka-kmod.der")
+POLICY = os.environ.get("ARKA_GPU_POLICY", "/etc/containers/policy.json")
+REGISTRIES_DIR = os.environ.get("ARKA_GPU_REGISTRIES", "/etc/containers/registries.d")
+LICENCE_DIR = "/usr/share/licenses/arkaos-nvidia/"
+VENDORS = {"0x10de": "NVIDIA", "0x1002": "AMD", "0x8086": "Intel"}
+
+GPU_ENABLE_TEXT = """This switches this computer to the ArkaOS NVIDIA image. What you should know first:
+
+  - The driver that runs your graphics card is NVIDIA's closed code. It is packaged by
+    RPM Fusion, a third party, not by ArkaOS. ArkaOS cannot check what it does.
+  - ArkaOS builds the kernel module from NVIDIA's open source and signs it with the ArkaOS
+    key. ArkaOS has not reviewed NVIDIA's code.
+  - Enrolling the key makes this computer trust the ArkaOS key for kernel modules.
+  - NVIDIA's licence text will be in {licence} after the switch.
+{secure_boot}
+Going back is: sudo arka gpu disable
+"""
+
+GPU_SB_ON_TEXT = """
+  Secure Boot is on, so the key has to be enrolled. You will choose a one-time password
+  now. On the next start a blue screen (MokManager) appears. Choose: Enroll MOK, Continue,
+  Yes, type the password you just chose, then Reboot. If you skip it, the driver will not
+  load, and after 3 failed checks the computer goes back to the previous version.
+"""
+GPU_SB_OFF_TEXT = "\n  Secure Boot is off, so no key has to be enrolled.\n"
+
+
+def run(cmd, capture=False):
+    """Run an outside command. Returns (exit code, stdout). A missing tool is code 127."""
+    try:
+        if capture:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            return r.returncode, r.stdout
+        return subprocess.run(cmd).returncode, ""
+    except FileNotFoundError:
+        return 127, ""
+    except subprocess.TimeoutExpired:
+        return 124, ""
+
+
+def geteuid():
+    return os.geteuid()
+
+
+def ask(question):
+    """True on yes. Never answers for the user: with no terminal the answer is no."""
+    if not sys.stdin.isatty():
+        return False
+    return input(question + " [y/N] ").strip().lower() in ("y", "yes")
+
+
+def display_devices():
+    """(address, vendor name, driver) for every display device found in sysfs."""
+    found = []
+    base = os.path.join(SYSFS, "bus", "pci", "devices")
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return found
+    for n in names:
+        d = os.path.join(base, n)
+        try:
+            with open(os.path.join(d, "vendor")) as f:
+                vendor = f.read().strip()
+            with open(os.path.join(d, "class")) as f:
+                cls = f.read().strip()
+        except OSError:
+            continue
+        if not cls.startswith("0x03"):
+            continue
+        link = os.path.join(d, "driver")
+        driver = os.path.basename(os.readlink(link)) if os.path.islink(link) else "none"
+        found.append((n, VENDORS.get(vendor, vendor), driver))
+    return found
+
+
+def secure_boot():
+    """'on', 'off' or 'unknown'."""
+    _, out = run(["mokutil", "--sb-state"], capture=True)
+    if "SecureBoot enabled" in out:
+        return "on"
+    if "SecureBoot disabled" in out:
+        return "off"
+    return "unknown"
+
+
+def key_enrolled():
+    return run(["mokutil", "--test-key", CERT], capture=True)[0] == 0
+
+
+def bootc_images():
+    """(booted, staged) image names from `bootc status`; None for what isn't there or can't be read."""
+    code, out = run(["bootc", "status", "--json"], capture=True)
+    if code != 0:
+        return None, None
+    try:
+        st = json.loads(out)["status"]
+    except (ValueError, KeyError, TypeError):
+        return None, None
+
+    def name(slot):
+        try:
+            return st[slot]["image"]["image"]["image"]
+        except (KeyError, TypeError):
+            return None
+    return name("booted"), name("staged")
+
+
+def trust_entries_present():
+    """True when this computer's signature policy and registry settings name the NVIDIA image.
+    Without them bootc would pull it unchecked or refuse it, so enable stops first."""
+    try:
+        with open(POLICY, encoding="utf-8") as f:
+            entry = json.load(f)["transports"]["docker"][IMAGE_NVIDIA]
+        if not any(r.get("type") == "sigstoreSigned" for r in entry):
+            return False
+        names = [n for n in os.listdir(REGISTRIES_DIR) if n.endswith((".yaml", ".yml"))]
+        for n in names:
+            with open(os.path.join(REGISTRIES_DIR, n), encoding="utf-8") as f:
+                if IMAGE_NVIDIA in f.read():
+                    return True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return False
+
+
+def on_variant(image):
+    return bool(image) and image.split("@")[0].rsplit(":", 1)[0].endswith("/arka-nvidia")
+
+
+def offer_reboot():
+    if ask("Restart now?"):
+        run(["systemctl", "reboot"])
+    else:
+        print("The change takes effect at the next start.")
+
+
+def gpu_status():
+    booted, staged = bootc_images()
+    print(f"Booted image:      {booted or 'unknown (bootc did not answer)'}")
+    if staged:
+        print(f"Next start:        {staged}")
+    sb = secure_boot()
+    print(f"Secure Boot:       {sb}")
+    if sb == "on":
+        print(f"ArkaOS key:        {'enrolled' if key_enrolled() else 'not enrolled'}")
+    gpus = display_devices()
+    if gpus:
+        for addr, vendor, driver in gpus:
+            print(f"Graphics card:     {vendor} {addr}, driver in use: {driver}")
+    else:
+        print("Graphics card:     none found")
+    try:
+        with open(CHECK_FILE, encoding="utf-8") as f:
+            last = f.read().strip()
+    except OSError:
+        last = "no result yet (the check runs at start-up on the NVIDIA image only)"
+    print(f"Last driver check: {last}")
+
+
+def gpu_enable(args, tag):
+    if "--any" not in args and not any(v == "NVIDIA" for _, v, _ in display_devices()):
+        die("no NVIDIA graphics card found in this computer, so there is nothing to enable. "
+            "Use --any only if you know this is wrong.")
+    booted, staged = bootc_images()
+    if on_variant(booted) or on_variant(staged):
+        print("This computer is already on, or about to start, the NVIDIA image. Nothing changed.")
+        return
+    if not trust_entries_present():
+        die("this computer isn't set up to check the signature of the NVIDIA image (its signature policy "
+            "has no entry for it), so nothing was changed. Update ArkaOS first, then run this again.")
+    sb = secure_boot()
+    if sb == "unknown":
+        die("couldn't tell whether Secure Boot is on (mokutil didn't answer), so nothing was changed.")
+    print(GPU_ENABLE_TEXT.format(licence=LICENCE_DIR, secure_boot=GPU_SB_ON_TEXT if sb == "on" else GPU_SB_OFF_TEXT))
+    if "--yes" not in args and "-y" not in args:
+        if not ask("Switch to the NVIDIA image?"):
+            print("Nothing changed." + ("" if sys.stdin.isatty() else " (It won't switch without asking: run it in a terminal, or add --yes.)"))
+            sys.exit(3)
+    if sb == "on" and not key_enrolled():
+        if run(["mokutil", "--import", CERT])[0] != 0:
+            die("couldn't prepare the key enrolment, so nothing was changed.")
+    code, _ = run(["bootc", "switch", f"{IMAGE_NVIDIA}:{tag}"])
+    if code != 0:
+        die("bootc couldn't switch to the NVIDIA image.", code or 1)
+    print("The NVIDIA image is ready for the next start.")
+    offer_reboot()
+
+
+def gpu_disable():
+    booted, staged = bootc_images()
+    if not (on_variant(booted) or on_variant(staged)):
+        print("This computer isn't on the NVIDIA image. Nothing changed.")
+        return
+    code, _ = run(["bootc", "switch", f"{IMAGE_BASE}:latest"])
+    if code != 0:
+        die("bootc couldn't switch back to the default image.", code or 1)
+    print("The default image is ready for the next start.")
+    if secure_boot() == "on" and key_enrolled():
+        print("The ArkaOS key is still enrolled, so this computer still trusts it for kernel modules.\n"
+              "Removing it needs the same blue screen (MokManager) on the next start.")
+        if ask("Remove the ArkaOS key?"):
+            if run(["mokutil", "--delete", CERT])[0] != 0:
+                print("arka: couldn't prepare the key removal. The key stays enrolled.", file=sys.stderr)
+    offer_reboot()
+
+
+def cmd_gpu(args):
+    tag = "latest"
+    if "--tag" in args:      # hidden: for tests of a candidate image
+        i = args.index("--tag")
+        if i + 1 >= len(args):
+            die("--tag needs a value", 2)
+        tag = args[i + 1]
+        args = args[:i] + args[i + 2:]
+    if not args or args[0] not in ("status", "enable", "disable"):
+        die("usage: arka gpu status|enable|disable", 2)
+    if geteuid() != 0:
+        die(f"arka gpu needs root. Run it with: sudo arka gpu {args[0]}")
+    if args[0] == "status":
+        gpu_status()
+    elif args[0] == "enable":
+        gpu_enable(args[1:], tag)
+    else:
+        gpu_disable()
+
+
+COMMANDS = {"install": cmd_install, "remove": cmd_remove, "search": cmd_search, "info": cmd_info, "list": cmd_list, "gpu": cmd_gpu}
 
 
 def main(argv):
