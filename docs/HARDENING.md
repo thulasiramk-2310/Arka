@@ -55,6 +55,9 @@ transactional first-run flow remains future work.
   scope, including split-DNS links. This checks system-resolver policy; it does
   not prove reachability, query success, application-specific DNS or DNS uptime.
   Conflicting VPN settings stay unconfirmed without overwriting the VPN.
+  Separately, arkad tries one test lookup (see NETWORK-TRAFFIC.md) and shows
+  encrypted DNS as needing attention when it fails. A lookup that succeeds does
+  not show that other names resolve.
 - MAC status compares active physical-interface addresses with their permanent
   addresses through NetworkManager. A changed locally administered address and
   the configured default are required. Existing connections are not disconnected

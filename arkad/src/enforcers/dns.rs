@@ -93,9 +93,19 @@ const NM_CONNECTIVITY_NONE: u32 = 1;
 const NM_CONNECTIVITY_PORTAL: u32 = 2;
 const NM_CONNECTIVITY_LIMITED: u32 = 3;
 
-/// One probe episode per activation at most this often: a network that flips
+/// One check per limited episode, and at most this often: a network that flips
 /// between LIMITED and FULL cannot make the daemon query every few minutes.
 const REACH_COOLDOWN: Duration = Duration::from_secs(600);
+
+/// While NetworkManager reports FULL access: lookups can fail all the same (its
+/// answer is up to five minutes old, and one name resolving says little about
+/// the next), so one is tried this often. Ten seconds short of five minutes, so
+/// a reconcile that lands a moment early still counts.
+const FULL_RECHECK: Duration = Duration::from_secs(290);
+
+/// With FULL access and a failed check on record: tried again at the next
+/// reconcile, so a network that recovered is not shown as failing for long.
+const FAILING_RECHECK: Duration = Duration::from_secs(45);
 
 /// A reading of NetworkManager's connectivity: the global value, the primary
 /// connection's device values (Ip4, Ip6) when there is one, the D-Bus path of
@@ -157,33 +167,40 @@ impl From<Reach> for DnsStatus {
     }
 }
 
-/// Decides when to check that encrypted DNS still works. One check per
-/// "episode": from the moment connectivity becomes LIMITED or PORTAL until it
-/// is FULL or NONE again, the connection changes, or encrypted DNS is not what
-/// is being reported. LIMITED turning into PORTAL is the same episode. Nothing
-/// is probed in between, and a new episode on the same connection waits for the
-/// cooldown, so a flapping network costs at most one lookup per ten minutes.
+/// Decides when to check that encrypted DNS still works.
 ///
-/// Every start and every end bumps `epoch`; a check carries the epoch it began
-/// in and its answer is dropped when the epoch moved on.
+/// LIMITED or PORTAL (an "episode"): one check, from the moment connectivity
+/// becomes limited until it is FULL or NONE again, at most one per ten minutes.
+/// LIMITED turning into PORTAL is the same episode.
+///
+/// FULL: one check every five minutes, and every reconcile while the last one
+/// failed.
+///
+/// A failed answer is kept until a later check succeeds, the connection goes
+/// down or changes, or encrypted DNS is not what is being reported.
+///
+/// Every such reset bumps `epoch`; a check carries the epoch it began in and its
+/// answer is dropped when the epoch moved on.
 #[derive(Default)]
 struct ReachTracker {
     /// A wait for the reading to settle is running (set by `observe`).
     pending: bool,
     pending_at: Option<Instant>,
-    /// The check of the current episode has been allowed.
+    /// The check of the current limited episode has been allowed.
     episode: bool,
     epoch: u64,
     result: Option<Reach>,
     /// The primary active connection everything above belongs to.
     activation: Option<String>,
-    /// When the last check started on this connection.
+    /// When the last check of any kind, and of a limited episode, started on
+    /// this connection.
     last_probe: Option<Instant>,
+    last_limited: Option<Instant>,
 }
 
 impl ReachTracker {
     fn clear(&mut self) {
-        if self.pending || self.episode || self.result.is_some() { self.epoch += 1; }
+        self.epoch += 1;
         self.pending = false;
         self.episode = false;
         self.result = None;
@@ -192,41 +209,52 @@ impl ReachTracker {
     /// Encrypted DNS is not what is being reported (paused for a sign-in page,
     /// allowed unencrypted, not set up): nothing to check, nothing to keep.
     fn deactivate(&mut self) {
-        // After a failed check, the first limited reading once the pause or
-        // exception is lifted probes at once instead of waiting out the cooldown.
+        // After a failed check, the first reading once the pause or exception is
+        // lifted probes at once instead of waiting out the cooldown.
         if self.result.is_some() {
             self.last_probe = None;
+            self.last_limited = None;
         }
         self.clear();
     }
 
-    /// True when connectivity has just entered LIMITED or PORTAL and the caller
-    /// should wait for it to settle (see `settled`). False while that wait is
-    /// already running, once the episode's check was allowed, and during the
-    /// cooldown. Another primary connection starts everything over.
+    /// True when a check is due and the caller should wait for the reading to
+    /// settle (see `settled`). False while that wait is already running.
+    /// Another primary connection starts everything over.
     fn observe(&mut self, conn: Conn, activation: Option<&str>, now: Instant) -> bool {
         if self.activation.as_deref() != activation {
             self.clear();
             self.last_probe = None;
+            self.last_limited = None;
             self.activation = activation.map(String::from);
         }
+        let recent = |t: Option<Instant>, gap| t.is_some_and(|t| now.saturating_duration_since(t) < gap);
         match conn {
-            Conn::Unknown => false,
-            Conn::Down | Conn::Full => { self.clear(); false }
+            Conn::Unknown => return false,
+            Conn::Down => { self.clear(); return false; }
             Conn::Limited => {
-                if self.pending || self.episode { return false; }
-                if self.last_probe.is_some_and(|t| now.saturating_duration_since(t) < REACH_COOLDOWN) {
+                if self.pending || self.episode || recent(self.last_limited, REACH_COOLDOWN) {
                     return false;
                 }
-                self.pending = true;
-                self.pending_at = Some(now);
-                true
+            }
+            Conn::Full => {
+                // Just back from a limited episode with a failed answer: ask again now.
+                if std::mem::take(&mut self.episode) && self.result.is_some() {
+                    self.last_probe = None;
+                }
+                let gap = if self.result.is_some() { FAILING_RECHECK } else { FULL_RECHECK };
+                if self.pending || recent(self.last_probe, gap) {
+                    return false;
+                }
             }
         }
+        self.pending = true;
+        self.pending_at = Some(now);
+        true
     }
 
-    /// The reading after the settle wait. True when the one check of this
-    /// episode should run now; false when it was cancelled or is out of date.
+    /// The reading after the settle wait. True when the check should run now;
+    /// false when it was cancelled or is out of date.
     fn settled(&mut self, epoch: u64, conn: Conn, activation: Option<&str>) -> bool {
         if epoch != self.epoch || !self.pending { return false; }
         if self.activation.as_deref() != activation {
@@ -234,22 +262,25 @@ impl ReachTracker {
             return false;
         }
         match conn {
-            Conn::Limited => {
+            Conn::Limited | Conn::Full => {
                 self.pending = false;
-                self.episode = true;
                 self.last_probe = self.pending_at;
+                if conn == Conn::Limited {
+                    self.episode = true;
+                    self.last_limited = self.pending_at;
+                }
                 true
             }
             Conn::Unknown => { self.pending = false; false }
-            Conn::Down | Conn::Full => { self.clear(); false }
+            Conn::Down => { self.clear(); false }
         }
     }
 
     fn epoch(&self) -> u64 { self.epoch }
 
-    /// Stores a check's outcome unless the episode ended while it ran.
+    /// Stores a check's outcome unless it was reset while it ran.
     fn record(&mut self, epoch: u64, result: Option<Reach>) -> bool {
-        if epoch != self.epoch || !self.episode { return false; }
+        if epoch != self.epoch { return false; }
         self.result = result;
         true
     }
@@ -448,9 +479,9 @@ impl DnsEnforcer {
     }
 
     /// Reports whether encrypted DNS is reachable on this network. Only while
-    /// the status is Encrypted, and only when connectivity has just become
-    /// LIMITED or PORTAL (or, with NetworkManager's own check off, on a new
-    /// connection): then one check runs in the background (it waits `settle`
+    /// the status is Encrypted, and only when `ReachTracker` says a check is
+    /// due (with NetworkManager's own check off: once per new connection):
+    /// then one check runs in the background (it waits `settle`
     /// first, so a brief LIMITED never probes), and the answer is written to the
     /// state when it arrives, because a reconcile has 15 seconds per control.
     /// Returns the stored answer for this episode, if any.
@@ -1092,35 +1123,47 @@ mod tests {
     }
 
     #[test]
-    fn full_within_the_wait_cancels_the_check() {
-        for end in [Conn::Full, Conn::Down, Conn::Unknown] {
+    fn a_reading_lost_during_the_wait_cancels_the_check() {
+        for end in [Conn::Down, Conn::Unknown] {
             let mut t = ReachTracker::default();
             assert!(t.observe(Conn::Limited, Some(A1), at(0)));
             assert!(!t.settled(t.epoch(), end, Some(A1)), "{end:?}");
             assert_eq!(t.result(), None);
+            // No check ran, so no cooldown was used.
+            assert!(t.observe(Conn::Limited, Some(A1), at(1)));
         }
-        // Cancelled: LIMITED again is a new episode and may check at once, since
-        // no check ran and the cooldown was not used.
+    }
+
+    fn failed_while_limited() -> ReachTracker {
         let mut t = ReachTracker::default();
-        assert!(t.observe(Conn::Limited, Some(A1), at(0)));
-        assert!(!t.settled(t.epoch(), Conn::Full, Some(A1)));
-        assert!(t.observe(Conn::Limited, Some(A1), at(1)));
-        assert!(t.settled(t.epoch(), Conn::Limited, Some(A1)));
+        assert!(t.observe(Conn::Limited, Some(A1), at(0)) && t.settled(t.epoch(), Conn::Limited, Some(A1)));
+        assert!(t.record(t.epoch(), Some(Reach::ServerUnreachable)));
+        t
     }
 
     #[test]
-    fn full_or_none_clears_the_answer_without_a_check() {
-        for end in [Conn::Full, Conn::Down] {
-            let mut t = ReachTracker::default();
-            assert!(t.observe(Conn::Limited, Some(A1), at(0)) && t.settled(t.epoch(), Conn::Limited, Some(A1)));
-            let epoch = t.epoch();
-            assert!(t.record(epoch, Some(Reach::ServerUnreachable)));
-            assert_eq!(t.result(), Some(Reach::ServerUnreachable));
-            assert!(!t.observe(end, Some(A1), at(1)));
-            assert_eq!(t.result(), None);
-            assert!(!t.record(epoch, Some(Reach::Offline)), "a late answer from the old episode is dropped");
-            assert_eq!(t.result(), None);
-        }
+    fn none_clears_the_answer_without_a_check() {
+        let mut t = failed_while_limited();
+        let epoch = t.epoch();
+        assert!(!t.observe(Conn::Down, Some(A1), at(1)));
+        assert_eq!(t.result(), None);
+        assert!(!t.record(epoch, Some(Reach::Offline)), "a late answer from before is dropped");
+        assert_eq!(t.result(), None);
+    }
+
+    #[test]
+    fn full_keeps_a_failed_answer_until_a_lookup_succeeds() {
+        let mut t = failed_while_limited();
+        assert!(t.observe(Conn::Full, Some(A1), at(1)), "asked again at once");
+        assert_eq!(t.result(), Some(Reach::ServerUnreachable));
+        assert!(t.settled(t.epoch(), Conn::Full, Some(A1)));
+        assert!(t.record(t.epoch(), Some(Reach::ServerUnreachable)));
+        // Still failing: every reconcile, not every five minutes.
+        assert!(t.observe(Conn::Full, Some(A1), at(2)) && t.settled(t.epoch(), Conn::Full, Some(A1)));
+        assert!(t.record(t.epoch(), None));
+        assert_eq!(t.result(), None);
+        for m in 3..7 { assert!(!t.observe(Conn::Full, Some(A1), at(m)), "minute {m}"); }
+        assert!(t.observe(Conn::Full, Some(A1), at(7)), "five minutes after the last check");
     }
 
     #[test]
@@ -1169,7 +1212,7 @@ mod tests {
     fn a_new_episode_on_the_same_connection_waits_ten_minutes() {
         let mut t = ReachTracker::default();
         assert!(t.observe(Conn::Limited, Some(A1), at(0)) && t.settled(t.epoch(), Conn::Limited, Some(A1)));
-        assert!(!t.observe(Conn::Full, Some(A1), at(5)));
+        assert!(!t.observe(Conn::Full, Some(A1), at(4)));
         assert!(!t.observe(Conn::Limited, Some(A1), at(6)), "inside the cooldown");
         assert!(!t.observe(Conn::Limited, Some(A1), at(9)));
         assert!(t.observe(Conn::Limited, Some(A1), at(10)), "ten minutes after the last check");
@@ -1317,16 +1360,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn full_arriving_during_the_wait_means_no_query_at_all() {
-        let (nm, reach) = (FakeNm::new(&[lim(), full()], Some(URI)), CountingReach::new(false, false));
+    async fn a_failing_lookup_is_found_while_the_network_reports_full_access() {
+        let (nm, reach) = (FakeNm::new(&[full()], Some(URI)), CountingReach::new(false, true));
         let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
         poll(&e, &st, true, at(0)).await;
-        assert_eq!(reach.counts(), (0, 0));
+        assert_eq!(reach.counts(), (1, 1));
+        assert_eq!(st.read().await.dns_status, DnsStatus::ServerUnreachable);
+    }
+
+    #[tokio::test]
+    async fn full_access_with_working_lookups_costs_one_query_in_five_minutes() {
+        let (nm, reach) = (FakeNm::new(&[full()], Some(URI)), CountingReach::new(true, true));
+        let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
+        for m in 0..60 { poll(&e, &st, true, at(m)).await; }
+        assert_eq!(reach.counts(), (12, 0));
+        assert_eq!(st.read().await.dns_status, DnsStatus::Encrypted);
     }
 
     #[tokio::test]
     async fn paused_forced_and_down_networks_are_never_probed() {
-        for (readings, encrypted) in [(lim(), false), (por(), false), (none(), true), (full(), true)] {
+        for (readings, encrypted) in [(lim(), false), (por(), false), (none(), true), (full(), false)] {
             let (nm, reach) = (FakeNm::new(std::slice::from_ref(&readings), Some(URI)), CountingReach::new(false, false));
             let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
             for m in 0..3 { poll(&e, &st, encrypted, at(m)).await; }
@@ -1384,24 +1437,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_network_flipping_every_five_minutes_stays_inside_the_hourly_cap() {
-        let (nm, reach) = (FakeNm::new(&[lim()], Some(URI)), CountingReach::new(false, true));
-        let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
-        for m in 0..60 {
-            nm.set(if (m / 5) % 2 == 0 { lim() } else { full() });
-            poll(&e, &st, true, at(m)).await;
+    async fn a_flipping_network_with_working_lookups_stays_inside_the_hourly_cap() {
+        // At most 6 limited checks and 12 full-access checks in an hour.
+        for period in [1, 5] {
+            let (nm, reach) = (FakeNm::new(&[lim()], Some(URI)), CountingReach::new(true, true));
+            let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
+            for m in 0..60 {
+                nm.set(if (m / period) % 2 == 0 { lim() } else { full() });
+                poll(&e, &st, true, at(m)).await;
+            }
+            assert!(reach.counts().0 <= 18, "period {period}: {:?}", reach.counts());
         }
-        let (lookups, connects) = reach.counts();
-        assert!(lookups <= 6 && connects <= 6, "{lookups} lookups, {connects} connects");
-        assert_eq!(lookups, 6, "one every ten minutes");
-        // The same network flipping every minute is held to the same cap.
-        let (nm, reach) = (FakeNm::new(&[lim()], Some(URI)), CountingReach::new(false, true));
-        let (e, st) = (enforcer(&nm, &reach), shared(DnsStatus::Encrypted));
-        for m in 0..60 {
-            nm.set(if m % 2 == 0 { lim() } else { full() });
-            poll(&e, &st, true, at(m)).await;
-        }
-        assert!(reach.counts().0 <= 6, "{:?}", reach.counts());
     }
 
     #[test]
