@@ -167,6 +167,8 @@ struct St {
     /// The last page shows a recovery key and the person said it is saved.
     key_shown: bool,
     key_saved: bool,
+    /// The recovery key of this install, kept for the failure page.
+    late_key: Option<String>,
     plan: Option<Plan>,
     last_step: Option<String>,
     installing: bool,
@@ -289,7 +291,7 @@ impl App {
         before.append(&label("Before you start", "ai-section"));
         before.append(&dot_line("Back up the files you can't lose. Installing changes a disk.", ""));
         before.append(&dot_line(
-            "If Windows uses BitLocker, save its recovery key first. Windows may ask for it once after ArkaOS is installed.",
+            "If Windows uses BitLocker or Device encryption, find its recovery key first (aka.ms/myrecoverykey, or where you saved it). Windows may ask for it after ArkaOS is installed.",
             "",
         ));
         before.append(&dot_line(
@@ -582,7 +584,7 @@ impl App {
                 (if erase { "Erase and install" } else { "Install ArkaOS" }, st.plan.is_some())
             }
             "done" => ("Restart", !st.key_shown || st.key_saved),
-            "failed" => ("Start over", true),
+            "failed" => ("Start over", !st.key_shown || st.key_saved),
             _ => ("Continue", false),
         };
         self.next.set_label(text);
@@ -907,6 +909,12 @@ impl App {
         }
         self.st.borrow_mut().step_start = None;
         self.log_lbl.set_text("");
+        {
+            let mut st = self.st.borrow_mut();
+            st.late_key = None;
+            st.key_shown = false;
+            st.key_saved = false;
+        }
         self.show(4, true);
         let (tx, rx) = mpsc::channel();
         backend::apply(PLAN_FILE.into(), passphrase, tx);
@@ -924,6 +932,7 @@ impl App {
                         let start = st.log.len().saturating_sub(14);
                         a.log_lbl.set_text(&st.log[start..].join("\n"));
                     }
+                    Event::Key(k) => a.st.borrow_mut().late_key = Some(k),
                     Event::Done(o) => {
                         a.finished(Ok(o));
                         return glib::ControlFlow::Break;
@@ -965,6 +974,36 @@ impl App {
                 r.spinner.start();
             }
         }
+    }
+
+    /// The recovery key with the box that has to be ticked before leaving the page.
+    fn key_box(self: &Rc<Self>, k: &str, tpm: bool) -> gtk4::Box {
+        let kb = gtk4::Box::new(gtk4::Orientation::Vertical, sp(10));
+        kb.set_margin_top(sp(28));
+        kb.append(&label("Recovery key", "ai-section"));
+        // Two lines of four groups; the dashes are part of the key when it is typed.
+        let groups: Vec<&str> = k.split('-').collect();
+        let shown = if groups.len() == 8 { format!("{}-\n{}", groups[..4].join("-"), groups[4..].join("-")) } else { k.to_string() };
+        let key = label(&shown, "ai-key");
+        key.set_selectable(true);
+        kb.append(&key);
+        kb.append(&label(
+            if tpm {
+                "ArkaOS asks for this key when the TPM chip can't unlock the disk: for example after Secure Boot is turned off or its keys change, or if the disk is moved to another computer. Type it with the dashes. Write it down or take a photo, and keep it away from this computer. It is shown only now."
+            } else {
+                "This key opens the disk if the passphrase is forgotten. Write it down or take a photo, and keep it away from this computer. It is shown only now."
+            },
+            "oobe-note",
+        ));
+        let saved = gtk4::CheckButton::with_label("I have written down or photographed the recovery key");
+        saved.add_css_class("oobe-tool");
+        let a = self.clone();
+        saved.connect_toggled(move |c| {
+            a.st.borrow_mut().key_saved = c.is_active();
+            a.refresh();
+        });
+        kb.append(&saved);
+        kb
     }
 
     fn finished(self: &Rc<Self>, r: Result<Outcome, String>) {
@@ -1013,32 +1052,7 @@ impl App {
                     st.key_saved = false;
                 }
                 if let Some(k) = &o.recovery_key {
-                    let kb = gtk4::Box::new(gtk4::Orientation::Vertical, sp(10));
-                    kb.set_margin_top(sp(28));
-                    kb.append(&label("Recovery key", "ai-section"));
-                    // Two lines of four groups; the dashes are part of the key when it is typed.
-                    let groups: Vec<&str> = k.split('-').collect();
-                    let shown = if groups.len() == 8 { format!("{}-\n{}", groups[..4].join("-"), groups[4..].join("-")) } else { k.clone() };
-                    let key = label(&shown, "ai-key");
-                    key.set_selectable(true);
-                    kb.append(&key);
-                    kb.append(&label(
-                        if tpm {
-                            "ArkaOS asks for this key when the TPM chip can't unlock the disk: for example after Secure Boot is turned off or its keys change, or if the disk is moved to another computer. Type it with the dashes. Write it down or take a photo, and keep it away from this computer. It is shown only now."
-                        } else {
-                            "This key opens the disk if the passphrase is forgotten. Write it down or take a photo, and keep it away from this computer. It is shown only now."
-                        },
-                        "oobe-note",
-                    ));
-                    let saved = gtk4::CheckButton::with_label("I have written down or photographed the recovery key");
-                    saved.add_css_class("oobe-tool");
-                    let a = self.clone();
-                    saved.connect_toggled(move |c| {
-                        a.st.borrow_mut().key_saved = c.is_active();
-                        a.refresh();
-                    });
-                    kb.append(&saved);
-                    self.done_body.append(&kb);
+                    self.done_body.append(&self.key_box(k, tpm));
                 }
                 let view = self.st.borrow().plan.as_ref().map(|p| p.windows_view.clone()).unwrap_or_default();
                 if !view.is_empty() {
@@ -1090,6 +1104,14 @@ impl App {
                     }
                 }
                 self.fail_body.append(&dot_line(&format!("The install log is at {}.", backend::LOG), ""));
+                let (key, tpm) = {
+                    let st = self.st.borrow();
+                    (st.late_key.clone(), st.plan.as_ref().is_some_and(|p| p.tpm))
+                };
+                if let Some(k) = key {
+                    self.st.borrow_mut().key_shown = true;
+                    self.fail_body.append(&self.key_box(&k, tpm));
+                }
                 self.show(6, true);
             }
         }

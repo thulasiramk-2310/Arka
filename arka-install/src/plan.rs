@@ -584,6 +584,34 @@ pub fn entry_label(image: &str) -> Result<String, String> {
     Ok(s.split(" release").next().unwrap_or(s).trim().to_string())
 }
 
+/// Shown on the review screen before Install. Microsoft lists changes to the boot manager and to
+/// the partition table among the causes of a BitLocker recovery prompt
+/// (learn.microsoft.com/windows/security/operating-system-security/data-protection/bitlocker/recovery-overview),
+/// so this says "may" and promises nothing. blkid reports Windows "Device encryption" as BitLocker too.
+pub const BITLOCKER_WARNING: &str = "Windows uses BitLocker on this disk. Windows may ask for its recovery key after ArkaOS is installed. Find the key now at aka.ms/myrecoverykey (Microsoft account) or where you saved it. Suspending BitLocker in Windows just before restarting into the installer may avoid the prompt. It may also ask for it when Windows is started from the ArkaOS menu rather than the computer's own boot menu.";
+
+fn warnings_for(d: &Disk, mode: Mode, encrypt: bool, replaces_entry: bool) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if mode == Mode::Erase && d.has_windows {
+        warnings.push("Windows is on this disk. Erasing deletes Windows and all of its files.".into());
+    } else if mode == Mode::Erase && !d.partitions.is_empty() {
+        warnings.push("Everything on this disk is deleted.".into());
+    }
+    if !d.bitlocker.is_empty() && mode == Mode::Free {
+        warnings.push(BITLOCKER_WARNING.into());
+    }
+    if !d.other_linux.is_empty() && mode == Mode::Free {
+        warnings.push("Another Linux system is on this disk. It is left as it is.".into());
+    }
+    if replaces_entry {
+        warnings.push("The firmware boot entry of an earlier ArkaOS install will be replaced.".into());
+    }
+    if !encrypt {
+        warnings.push("Encryption is off: anyone with this computer or its disk can read your files.".into());
+    }
+    warnings
+}
+
 pub fn make(req: &Request) -> Result<Plan, Refusal> {
     let r = |e: String| Refusal(e);
     // The keyboard layout ends up on the kernel command line: allow layout names only.
@@ -633,24 +661,7 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
         )));
     }
 
-    let mut warnings = Vec::new();
-    if req.mode == Mode::Erase && d.has_windows {
-        warnings.push("Windows is on this disk. Erasing deletes Windows and all of its files.".into());
-    } else if req.mode == Mode::Erase && !d.partitions.is_empty() {
-        warnings.push("Everything on this disk is deleted.".into());
-    }
-    if !d.bitlocker.is_empty() && req.mode == Mode::Free {
-        warnings.push("Windows uses BitLocker on this disk. Save the BitLocker recovery key before installing: Windows may ask for it once after ArkaOS is installed. It may also ask for it when Windows is started from the ArkaOS menu rather than the computer's own boot menu.".into());
-    }
-    if !d.other_linux.is_empty() && req.mode == Mode::Free {
-        warnings.push("Another Linux system is on this disk. It is left as it is.".into());
-    }
-    if !replaces.is_empty() {
-        warnings.push("The firmware boot entry of an earlier ArkaOS install will be replaced.".into());
-    }
-    if !req.encrypt {
-        warnings.push("Encryption is off: anyone with this computer or its disk can read your files.".into());
-    }
+    let warnings = warnings_for(&d, req.mode, req.encrypt, !replaces.is_empty());
 
     let review = review_for(&d, req.mode, req.encrypt, &rows, esp_choice.as_ref());
     let windows_view = match (req.mode, d.largest_gap()) {
@@ -1350,5 +1361,31 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         std::fs::write(format!("{out}/plan.json"), serde_json::to_string_pretty(&plan).unwrap()).unwrap();
         std::fs::write(format!("{out}/probe.json"), serde_json::to_string_pretty(&vec![d]).unwrap()).unwrap();
+    }
+
+    fn windows_disk(bitlocker: bool) -> Disk {
+        let mut d: Disk = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        if bitlocker {
+            d.bitlocker = vec!["/dev/vdb3".into()];
+        }
+        d
+    }
+
+    #[test]
+    fn bitlocker_in_free_mode_warns() {
+        let w = warnings_for(&windows_disk(true), Mode::Free, true, false);
+        assert!(w.iter().any(|m| m == BITLOCKER_WARNING), "{w:?}");
+        assert!(BITLOCKER_WARNING.contains("aka.ms/myrecoverykey"));
+        for banned in ["safe", "secure", "protected", "won't ask", "will not ask"] {
+            assert!(!BITLOCKER_WARNING.contains(banned), "{banned}");
+        }
+    }
+
+    #[test]
+    fn bitlocker_warning_only_where_windows_is_kept() {
+        let has = |w: Vec<String>| w.iter().any(|m| m.contains("BitLocker"));
+        assert!(!has(warnings_for(&windows_disk(true), Mode::Erase, true, false)));
+        assert!(!has(warnings_for(&windows_disk(true), Mode::Empty, true, false)));
+        assert!(!has(warnings_for(&windows_disk(false), Mode::Free, true, false)));
     }
 }

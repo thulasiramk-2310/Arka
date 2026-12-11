@@ -34,7 +34,7 @@ No source documents how bootc/bootupd behaves next to Windows.
 
 Installer:
 - Detect Windows and BitLocker. Say plainly that ArkaOS cannot resize BitLocker, that the user should shrink
-  from Windows first and save the recovery key, and that Windows may ask for that key once afterwards.
+  from Windows first and save the recovery key, and that Windows may ask for that key after the install.
 - Warn about Fast Startup and hibernation.
 - Say the Windows menu entry is not guaranteed, and give the firmware boot-menu key as the fallback.
 - Recommend a separate drive when there is one. Keep dual boot labelled untested until the test matrix passes.

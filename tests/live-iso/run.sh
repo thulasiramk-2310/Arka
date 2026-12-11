@@ -176,6 +176,18 @@ PY
 ) || fail "the plan is not what this layout needs: $planinfo"
 IFS=$'\t' read -r KIND ORDER VENDOR ENTRY ESPNODE <<< "$planinfo"
 pass "plan esp_choice=$KIND order=$ORDER"
+if [ "${WIN_BITLOCKER:-1}" = 1 ]; then
+  # The data partition carries a BitLocker header: the plan the screens show must say so.
+  python3 - "$OUT/plan.json" <<'PY' || fail "the plan has no BitLocker warning"
+import json, sys
+p = json.load(open(sys.argv[1]))
+w = [x for x in p["warnings"] if "BitLocker" in x and "aka.ms/myrecoverykey" in x]
+assert w, p["warnings"]
+assert p["disk"]["bitlocker"], p["disk"]
+print("BitLocker warning in the plan:", w[0])
+PY
+  log "plan carries the BitLocker warning"
+fi
 
 # ── 3. apply ──────────────────────────────────────────────────────────────────────────────────
 log "apply"
