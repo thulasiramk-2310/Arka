@@ -16,7 +16,7 @@ cmd=$1; f=$2; before=$3
 
 esp_files() { # FILE START-SECTOR: "path sha256" per file on the FAT partition, sorted
   local o=$(($2 * 512))
-  mdir -i "$1@@$o" -/ -b :: 2>/dev/null | grep -v '/$' | while read -r p; do
+  { mdir -i "$1@@$o" -/ -b :: 2>/dev/null | grep -v '/$' || true; } | while read -r p; do
     echo "${p#::/} $(mtype -i "$1@@$o" "$p" | sha256sum | cut -c1-64)"
   done | sort
 }
