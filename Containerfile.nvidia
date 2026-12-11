@@ -1,0 +1,202 @@
+# ArkaOS opt-in NVIDIA variant: ghcr.io/thulasiramk-2310/arka-nvidia
+#
+# STATUS: never built. Not published, and not to be made public before the licence has been read
+# by someone who can judge it (NVIDIA Driver License; the plan's reading is not legal advice).
+#
+# What this is, in plain words:
+#  - The kernel module is NVIDIA's OPEN kernel module (MIT/GPL source). RPM Fusion's akmod-nvidia
+#    compiles it here, for the exact kernel in BASE. ArkaOS does not review NVIDIA's code.
+#  - The user-space driver (final stage) is NVIDIA's closed code, packaged by RPM Fusion,
+#    a third party. ArkaOS cannot check what it does.
+#  - The modules are signed with the ArkaOS module-signing key, so a machine that enrols that key
+#    (mokutil --import) trusts it for kernel modules.
+#  - The default ArkaOS image never contains any of this and never trusts RPM Fusion. RPM Fusion
+#    repository files and keys exist only in the kmod stage below, which is thrown away: the final
+#    stage copies out signed .ko files and nothing else from it.
+#
+# Build (CI only; needs the secret, see docs/NVIDIA-GPU.md):
+#   podman build -f Containerfile.nvidia \
+#     --build-arg BASE=ghcr.io/thulasiramk-2310/arka@sha256:<digest> \
+#     --secret id=modsign,src=<private key PEM> .
+#   The public certificate keys/arka-kmod.der is committed. The private key is not in the
+#   repository; CI gets it from the secret MODSIGN_KEY.
+ARG BASE
+
+# ---------------------------------------------------------------- kmod stage
+FROM $BASE AS kmod
+
+# RPM Fusion signing keys for Fedora 33-46, from https://rpmfusion.org/keys (read 2026-11-29,
+# "Currently Used Keys": RPM-GPG-KEY-rpmfusion-{free,nonfree}-fedora-2020). Checked below
+# against the key file inside the release RPM before anything is trusted.
+ARG RPMFUSION_FREE_FPR=E9A491A3DE247814E7E067EAE06F8ECDD651FF2E
+ARG RPMFUSION_NONFREE_FPR=79BDB88F9BBF73910FD4095B6A2AF96194843C65
+ARG MODSIGN_CN="ArkaOS kernel module signing key"
+
+# 1. Which kernel is in BASE, and its headers.
+RUN <<'EOF'
+set -euo pipefail
+KVER=$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel)
+echo "$KVER" > /kver
+echo "kmod: building for kernel $KVER"
+dnf install -y -q --setopt=install_weak_deps=False gcc make gnupg2 cpio xz zstd kmod openssl \
+    akmods rpmdevtools
+if ! dnf install -y -q --setopt=install_weak_deps=False "kernel-devel-$KVER"; then
+    # Fedora mirrors drop old kernels; koji keeps them.
+    echo "kmod: kernel-devel-$KVER not on the mirrors, trying koji"
+    ver=$(rpm -q --qf '%{VERSION}' kernel)
+    rel=$(rpm -q --qf '%{RELEASE}' kernel)
+    arch=$(rpm -q --qf '%{ARCH}' kernel)
+    url="https://kojipkgs.fedoraproject.org/packages/kernel/$ver/$rel/$arch/kernel-devel-$KVER.rpm"
+    curl -fsSL --retry 3 -o /tmp/kernel-devel.rpm "$url"
+    # koji RPMs are signed with Fedora's key, which the base image already trusts.
+    dnf install -y -q /tmp/kernel-devel.rpm
+fi
+test -x "/usr/src/kernels/$KVER/scripts/sign-file" || { echo "kmod: no sign-file for $KVER" >&2; exit 1; }
+EOF
+
+# 2. RPM Fusion, trusted only by fingerprint (script shared with the final stage).
+COPY nvidia/rpmfusion-trust.sh /usr/local/sbin/rpmfusion-trust.sh
+RUN /usr/local/sbin/rpmfusion-trust.sh "$RPMFUSION_FREE_FPR" "$RPMFUSION_NONFREE_FPR"
+
+# 3. Build the OPEN module with akmods, for BASE's kernel only. The build fails if no kmod
+#    RPM comes out of it.
+RUN <<'EOF'
+set -euo pipefail
+KVER=$(cat /kver)
+dnf install -y -q --setopt=install_weak_deps=False akmod-nvidia
+echo '%_with_kmod_nvidia_open 1' > /etc/rpm/macros.nvidia_kmod
+akmods --force --kernels "$KVER" --kmod nvidia
+rpms=$(find /var/cache/akmods -name 'kmod-nvidia-*.rpm' 2>/dev/null || true)
+if [ -z "$rpms" ]; then
+    echo "kmod: akmods produced no kmod-nvidia RPM for $KVER" >&2
+    exit 1
+fi
+mkdir -p /stage /rpms
+for r in $rpms; do
+    cp "$r" /rpms/
+    echo "kmod: unpacking $r"
+    (cd /stage && rpm2cpio "$r" | cpio -idm --quiet)
+done
+count=$(find /stage -name '*.ko' -o -name '*.ko.xz' -o -name '*.ko.zst' | wc -l)
+if [ "$count" -eq 0 ] || [ -z "$(find /stage -name 'nvidia.ko*' | head -1)" ]; then
+    echo "kmod: no nvidia.ko in the built RPM" >&2
+    exit 1
+fi
+echo "kmod: $count module file(s) built"
+EOF
+
+# 4. Sign every module with the ArkaOS key, then check the signer and the licence.
+#    The private key only exists for this RUN (--mount=type=secret) and is never in a layer.
+COPY keys/arka-kmod.der /tmp/arka-kmod.der
+RUN --mount=type=secret,id=modsign,target=/run/secrets/modsign <<'EOF'
+set -euo pipefail
+KVER=$(cat /kver)
+SIGN=/usr/src/kernels/$KVER/scripts/sign-file
+test -s /run/secrets/modsign || { echo "kmod: secret modsign missing or empty" >&2; exit 1; }
+want_signer='ArkaOS kernel module signing key'
+n=0
+while IFS= read -r f; do
+    case "$f" in
+        *.ko.xz)  unc=${f%.xz};  xz -d -k -f "$f" ;;
+        *.ko.zst) unc=${f%.zst}; zstd -d -q -f "$f" -o "$unc" ;;
+        *.ko)     unc=$f ;;
+    esac
+    "$SIGN" sha256 /run/secrets/modsign /tmp/arka-kmod.der "$unc"
+    signer=$(modinfo -F signer "$unc")
+    lic=$(modinfo -F license "$unc")
+    case "$signer" in *"$want_signer"*) ;; *)
+        echo "kmod: $unc signer is '$signer', want '$want_signer'" >&2; exit 1 ;; esac
+    if [ "$lic" != "Dual MIT/GPL" ]; then
+        echo "kmod: $unc licence is '$lic', want 'Dual MIT/GPL'" >&2; exit 1
+    fi
+    case "$f" in
+        *.ko.xz)  xz -z -f -k -c "$unc" > "$f"; rm -f "$unc" ;;
+        *.ko.zst) zstd -q -f "$unc" -o "$f"; rm -f "$unc" ;;
+    esac
+    # the file that ships must still carry the signature after recompressing
+    signer=$(modinfo -F signer "$f")
+    case "$signer" in *"$want_signer"*) ;; *)
+        echo "kmod: shipped $f lost its signature ('$signer')" >&2; exit 1 ;; esac
+    n=$((n + 1))
+done < <(find /stage -name '*.ko' -o -name '*.ko.xz' -o -name '*.ko.zst')
+[ "$n" -gt 0 ] || { echo "kmod: nothing was signed" >&2; exit 1; }
+echo "kmod: signed and checked $n module file(s)"
+EOF
+
+# ---------------------------------------------------------------- final stage
+FROM $BASE AS final
+ARG RPMFUSION_FREE_FPR=E9A491A3DE247814E7E067EAE06F8ECDD651FF2E
+ARG RPMFUSION_NONFREE_FPR=79BDB88F9BBF73910FD4095B6A2AF96194843C65
+
+LABEL org.opencontainers.image.description="ArkaOS with NVIDIA's closed proprietary driver (packaged by RPM Fusion, a third party) and a kernel module built from NVIDIA's open source. Optional. Not reviewed by ArkaOS. Not published."
+
+# What goes in (user decision, 29 Nov 2026): the GL/Vulkan driver, the 32-bit libraries for
+# Steam/Proton, and the driver's CUDA runtime part (nvidia-smi, libcuda). NOT the CUDA toolkit:
+# nvcc and the compilers belong in a toolbox or distrobox, not in the system image.
+# All of it is NVIDIA's closed code packaged by RPM Fusion; ArkaOS has not reviewed it.
+COPY nvidia/rpmfusion-trust.sh /usr/local/sbin/rpmfusion-trust.sh
+RUN dnf install -y -q gnupg2 cpio && /usr/local/sbin/rpmfusion-trust.sh "$RPMFUSION_FREE_FPR" "$RPMFUSION_NONFREE_FPR"
+
+# The module RPM built above provides nvidia-kmod, which the driver packages require. It is
+# local and unsigned (we built it), so it is installed on its own with the check off for that
+# one file; everything from RPM Fusion below is installed with signature checks on.
+COPY --from=kmod /rpms/ /tmp/kmod-rpms/
+RUN <<'EOF'
+set -euo pipefail
+dnf install -y -q --nogpgcheck /tmp/kmod-rpms/kmod-nvidia-*.rpm
+dnf install -y -q --setopt=install_weak_deps=False \
+    xorg-x11-drv-nvidia xorg-x11-drv-nvidia-libs.i686 xorg-x11-drv-nvidia-cuda
+rm -rf /tmp/kmod-rpms
+EOF
+
+# Put the signed modules over the unsigned ones the RPM installed (same paths), and rebuild the
+# module index. The build fails if any module still has no ArkaOS signature.
+COPY --from=kmod /stage/usr/lib/modules/ /usr/lib/modules/
+RUN <<'EOF'
+set -euo pipefail
+KVER=$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel)
+depmod "$KVER"
+n=0
+while IFS= read -r f; do
+    case "$(modinfo -F signer "$f")" in *"ArkaOS kernel module signing key"*) ;; *)
+        echo "nvidia: $f is not signed by the ArkaOS key" >&2; exit 1 ;; esac
+    n=$((n + 1))
+done < <(find "/usr/lib/modules/$KVER/extra" -name 'nvidia*.ko*')
+[ "$n" -gt 0 ] || { echo "nvidia: no nvidia modules found for $KVER" >&2; exit 1; }
+echo "nvidia: $n signed module file(s) in place"
+EOF
+
+# Licence: NVIDIA's own text, copied to the path `arka gpu enable` tells people about.
+RUN <<'EOF'
+set -euo pipefail
+mkdir -p /usr/share/licenses/arkaos-nvidia
+found=0
+for f in /usr/share/licenses/xorg-x11-drv-nvidia/*; do
+    if [ -f "$f" ]; then cp "$f" /usr/share/licenses/arkaos-nvidia/; found=1; fi
+done
+[ "$found" = 1 ] || { echo "nvidia: the driver package shipped no licence file" >&2; exit 1; }
+EOF
+
+# Remove RPM Fusion again: repo files, release packages and the imported keys. The image keeps
+# the packages already installed but no longer trusts or lists that repository.
+RUN <<'EOF'
+set -euo pipefail
+rpm -e --nodeps rpmfusion-free-release rpmfusion-nonfree-release
+rm -f /etc/yum.repos.d/rpmfusion*.repo /etc/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion*
+for k in $(rpm -qa 'gpg-pubkey*' --qf '%{NAME}-%{VERSION}-%{RELEASE}\t%{SUMMARY}\n' | awk -F'\t' 'tolower($2) ~ /rpm fusion/ {print $1}'); do
+    rpm -e "$k"
+done
+dnf clean all -q
+if compgen -G '/etc/yum.repos.d/*rpmfusion*' >/dev/null || rpm -qa 'gpg-pubkey*' --qf '%{SUMMARY}\n' | grep -qi 'rpm fusion'; then
+    echo "nvidia: RPM Fusion is still trusted or listed" >&2; exit 1
+fi
+EOF
+
+COPY keys/arka-kmod.der /usr/share/arkaos/keys/arka-kmod.der
+COPY nvidia/10-arka-nvidia.toml /usr/lib/bootc/kargs.d/10-arka-nvidia.toml
+COPY greenboot/45-arka-nvidia.sh /usr/lib/greenboot/check/required.d/45-arka-nvidia.sh
+RUN chmod 755 /usr/lib/greenboot/check/required.d/45-arka-nvidia.sh && bootc container lint
+
+# Unverified (needs a build and a boot): whether the base image's UKI/initramfs must be rebuilt
+# after adding modules, whether the driver packages leave a nouveau blacklist of their own, and
+# whether `bootc container lint` accepts the result.

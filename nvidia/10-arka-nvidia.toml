@@ -1,0 +1,3 @@
+# ArkaOS NVIDIA image: keep the open nouveau driver from taking the card, and turn on kernel
+# modesetting for the nvidia driver (needed for Wayland). Only the arka-nvidia image has this file.
+kargs = ["rd.driver.blacklist=nouveau", "modprobe.blacklist=nouveau", "nvidia-drm.modeset=1"]

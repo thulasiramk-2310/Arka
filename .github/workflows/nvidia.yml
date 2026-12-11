@@ -1,0 +1,222 @@
+name: NVIDIA image
+
+# Builds the optional NVIDIA image (Containerfile.nvidia) on top of the default image the Image
+# workflow built from the same commit, signs it with the ArkaOS image key, and pushes it to
+# ghcr.io/thulasiramk-2310/arka-nvidia. It contains NVIDIA's closed driver packaged by RPM Fusion
+# (a third party) and a kernel module signed with the ArkaOS module key (secret MODSIGN_KEY).
+#
+# NOT PUBLISHED. The NVIDIA driver licence has not been read by anyone who can judge it yet, so:
+#  - test/* branches build and check the image, and push candidate tags only when the repository
+#    variable NVIDIA_CANDIDATE is exactly "yes". Leave it unset until you have decided how the
+#    package stays private: GitHub's docs say a package first created by a workflow with
+#    GITHUB_TOKEN takes the repository's visibility (this repository is public), and a public
+#    package cannot be made private again;
+#  - master pushes :latest only when the repository variable NVIDIA_PUBLISH is exactly "yes".
+#    Leave it unset until the licence read is done;
+#  - this workflow never changes the package's visibility, and must not be given a step that does.
+
+on:
+  push:
+    branches: ["test/**"]
+    paths:
+      - "Containerfile.nvidia"
+      - "nvidia/**"
+      - "greenboot/45-arka-nvidia.sh"
+      - "keys/**"
+      - ".github/workflows/nvidia.yml"
+  workflow_run:
+    workflows: ["Image"]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: nvidia-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+  actions: read
+
+env:
+  BASE_REPO: ghcr.io/thulasiramk-2310/arka
+  IMAGE: ghcr.io/thulasiramk-2310/arka-nvidia
+  # The commit being built: the Image run's commit after workflow_run, else this push's.
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  build:
+    # After workflow_run, only when the Image run succeeded.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Refuse to run without the keys
+        env:
+          MODSIGN_KEY: ${{ secrets.MODSIGN_KEY }}
+          SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
+        run: |
+          if [ -z "$MODSIGN_KEY" ]; then
+            echo "::error::MODSIGN_KEY is not set; the kernel modules cannot be signed"
+            exit 1
+          fi
+          if [ -z "$SIGNING_SECRET" ]; then
+            echo "::error::SIGNING_SECRET is not set; an unsigned image would be rejected by ArkaOS"
+            exit 1
+          fi
+
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/containers /var/lib/containers
+          sudo mount --bind /mnt/containers /var/lib/containers
+          df -h / /mnt
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+
+      - uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: v2.4.1
+
+      # The Image workflow builds this commit at the same time; wait for it to finish, then
+      # use the digest of the base image it pushed for this commit.
+      - name: Wait for the Image workflow's run of this commit
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ github.event.workflow_run.head_branch || github.ref_name }}
+        run: |
+          short=${SHA::7}
+          for _ in $(seq 1 20); do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/image.yml/runs?head_sha=$SHA&per_page=1" \
+                  --jq '.workflow_runs[0].id // empty')
+            [ -n "$run" ] && break
+            sleep 15
+          done
+          if [ -z "$run" ]; then
+            echo "::error::No Image run for $SHA, so there is no base image to build on"
+            exit 1
+          fi
+          echo "Waiting for Image run $run."
+          while :; do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '"\(.status) \(.conclusion)"')
+            case "$state" in
+              "completed success") break ;;
+              completed*) echo "::error::Image run $run ended with: $state"; exit 1 ;;
+            esac
+            sleep 30
+          done
+          # master pushes sha-<7>, test branches push candidate-<7> (see image.yml)
+          case "$BRANCH" in
+            master) tag=sha-$short ;;
+            *) tag=candidate-$short ;;
+          esac
+          echo "$TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+          digest=$(sudo skopeo inspect --format '{{.Digest}}' "docker://$BASE_REPO:$tag")
+          [ -n "$digest" ] || { echo "::error::could not read the digest of $BASE_REPO:$tag"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Base image: $BASE_REPO@$digest ($tag)"
+
+      - name: Check the base image's signature
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cosign login ghcr.io -u "${{ github.actor }}" -p "$TOKEN"
+          cosign verify --key cosign.pub "$BASE_REPO@${{ steps.base.outputs.digest }}" > /dev/null
+          echo "Base image signature verified."
+
+      - name: Build
+        env:
+          MODSIGN_KEY: ${{ secrets.MODSIGN_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keyfile=$RUNNER_TEMP/modsign.pem
+          echo "KEYFILE=$keyfile" >> "$GITHUB_ENV"
+          printf '%s\n' "$MODSIGN_KEY" > "$keyfile"
+          [ -s "$keyfile" ] || { echo "::error::MODSIGN_KEY is empty"; exit 1; }
+          sudo podman build \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+            --label "org.opencontainers.image.revision=$SHA" \
+            -f Containerfile.nvidia \
+            --build-arg BASE="$BASE_REPO@${{ steps.base.outputs.digest }}" \
+            --secret id=modsign,src="$keyfile" \
+            -t localhost/arka-nvidia:build .
+
+      # The key is shredded whether the build passed or not.
+      - name: Remove the module key from the runner
+        if: always()
+        run: |
+          if [ -n "${KEYFILE:-}" ] && [ -e "$KEYFILE" ]; then shred -u "$KEYFILE"; fi
+          ! ls "$RUNNER_TEMP"/modsign.pem 2>/dev/null
+
+      - name: Report what is in the image
+        run: |
+          {
+            echo "## NVIDIA image"
+            echo "Built from $BASE_REPO@${{ steps.base.outputs.digest }} at $SHA. Not published unless a push step below ran."
+            echo
+            echo "### NVIDIA packages (rpm -qa | grep -i nvidia)"
+            echo '```'
+            sudo podman run --rm --entrypoint /bin/bash localhost/arka-nvidia:build -c 'rpm -qa | grep -i nvidia | sort'
+            echo '```'
+            echo "### Image sizes"
+            echo '```'
+            sudo podman image ls --format '{{.Repository}}:{{.Tag}}  {{.Size}}' | grep -E 'arka|fedora-bootc' || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Split into small layers
+        run: |
+          sudo podman run --rm --privileged --security-opt label=disable \
+            -v /var/lib/containers:/var/lib/containers \
+            quay.io/fedora/fedora-bootc:44 \
+            rpm-ostree compose build-chunked-oci --bootc --format-version=1 \
+              --from=localhost/arka-nvidia:build \
+              --output=containers-storage:localhost/arka-nvidia:chunked
+          sudo podman rmi localhost/arka-nvidia:build
+          sudo podman image inspect localhost/arka-nvidia:chunked --format '{{len .RootFS.Layers}} layers'
+          echo "chunked: $(sudo podman image inspect localhost/arka-nvidia:chunked --format '{{.Size}}') bytes" >> "$GITHUB_STEP_SUMMARY"
+
+      # test/* branches: candidate tags only, and only when NVIDIA_CANDIDATE is exactly "yes"
+      # (see the top of this file). Installed computers never follow these tags.
+      - name: Push candidate
+        if: github.event_name != 'workflow_run' && startsWith(github.ref, 'refs/heads/test/') && vars.NVIDIA_CANDIDATE == 'yes'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+          sudo podman push --digestfile digest localhost/arka-nvidia:chunked "docker://$IMAGE:candidate"
+          sudo podman push localhost/arka-nvidia:chunked "docker://$IMAGE:candidate-${SHA::7}"
+          echo "DIGEST=$(sudo cat digest)" >> "$GITHUB_ENV"
+
+      # master: only when NVIDIA_PUBLISH is exactly "yes" (unset until the licence read).
+      - name: Push latest
+        if: github.event_name == 'workflow_run' && vars.NVIDIA_PUBLISH == 'yes'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+          sudo podman push --digestfile digest localhost/arka-nvidia:chunked "docker://$IMAGE:latest"
+          sudo podman push localhost/arka-nvidia:chunked "docker://$IMAGE:sha-${SHA::7}"
+          echo "DIGEST=$(sudo cat digest)" >> "$GITHUB_ENV"
+
+      - name: Say that nothing was published
+        if: env.DIGEST == ''
+        run: echo "Built and checked, not pushed (neither NVIDIA_CANDIDATE on a test branch nor NVIDIA_PUBLISH on master is 'yes')." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Sign and verify
+        if: env.DIGEST != ''
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
+          COSIGN_PASSWORD: ""
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cosign login ghcr.io -u "${{ github.actor }}" -p "$TOKEN"
+          cosign sign -y --key env://COSIGN_PRIVATE_KEY "$IMAGE@$DIGEST"
+          cosign verify --key cosign.pub "$IMAGE@$DIGEST" > /dev/null
+          echo "Pushed and signed: $IMAGE@$DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
