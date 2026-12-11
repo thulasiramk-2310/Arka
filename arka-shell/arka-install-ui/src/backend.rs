@@ -193,6 +193,8 @@ pub enum Event {
     Step(String),
     /// A line of the backend's own log, for the details view.
     Log(String),
+    /// The recovery key, as soon as it exists.
+    Key(String),
     Done(Outcome),
     Failed(String),
 }
@@ -212,6 +214,7 @@ pub fn event(line: &str) -> Option<Event> {
     let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
     match v["event"].as_str()? {
         "step" => Some(Event::Step(v["step"].as_str()?.to_string())),
+        "recovery_key" => Some(Event::Key(v["key"].as_str()?.to_string())),
         "done" => Some(Event::Done(serde_json::from_value(v["result"].clone()).ok()?)),
         "error" | "refused" => Some(Event::Failed(v["message"].as_str().unwrap_or("The install stopped.").to_string())),
         _ => None,
@@ -476,6 +479,11 @@ pub fn restart() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_recovery_key_arrives_before_the_result() {
+        assert_eq!(event(r#"{"event":"recovery_key","key":"abc"}"#), Some(Event::Key("abc".into())));
+    }
+
 
     fn disk(windows: bool, parts: usize, _gap: u64) -> Disk {
         Disk {
