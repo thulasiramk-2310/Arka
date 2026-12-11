@@ -1,0 +1,61 @@
+{
+  "Type": "solar",
+  "Meta": [
+    {
+      "SolarElevation": -10,
+      "SolarAzimuth": 90,
+      "CrossFade": true,
+      "Time": "05:30",
+      "FileName": "Arka-Peaks-Night.jpg"
+    },
+    {
+      "SolarElevation": 4,
+      "SolarAzimuth": 90,
+      "CrossFade": false,
+      "Time": "06:30",
+      "FileName": "Arka-Peaks-Morning.jpg"
+    },
+    {
+      "SolarElevation": 30,
+      "SolarAzimuth": 90,
+      "CrossFade": true,
+      "Time": "08:15",
+      "FileName": "Arka-Peaks-Morning.jpg"
+    },
+    {
+      "SolarElevation": 42,
+      "SolarAzimuth": 90,
+      "CrossFade": false,
+      "Time": "09:00",
+      "FileName": "Arka-Peaks-Day.jpg"
+    },
+    {
+      "SolarElevation": 30,
+      "SolarAzimuth": 270,
+      "CrossFade": true,
+      "Time": "15:45",
+      "FileName": "Arka-Peaks-Day.jpg"
+    },
+    {
+      "SolarElevation": 12,
+      "SolarAzimuth": 270,
+      "CrossFade": false,
+      "Time": "17:00",
+      "FileName": "Arka-Peaks-Evening.jpg"
+    },
+    {
+      "SolarElevation": -4,
+      "SolarAzimuth": 270,
+      "CrossFade": true,
+      "Time": "18:30",
+      "FileName": "Arka-Peaks-Evening.jpg"
+    },
+    {
+      "SolarElevation": -20,
+      "SolarAzimuth": 270,
+      "CrossFade": false,
+      "Time": "19:45",
+      "FileName": "Arka-Peaks-Night.jpg"
+    }
+  ]
+}

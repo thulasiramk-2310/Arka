@@ -44,16 +44,17 @@ survive new daemons.
 ```
 Containerfile            — THE OS. Every byte of the image is declared here.
 arkad/                   — privacy daemon (Rust, static musl, no GTK)
-  src/enforcers/         — mac, dns, hostname, ipv6, sandbox: one invariant each
+  src/enforcers/         — mac, dns, hostname, ipv6, firewall, sandbox: one invariant each
   src/ipc/               — D-Bus interface (org.arka.arkad)
-  src/score.rs           — privacy score aggregation (0–100)
+  src/score.rs           — computes the D-Bus PrivacyScore property, kept for
+                           compatibility; no shipped app shows it
 arka-shell/              — GTK4/libadwaita first-party apps (one crate each)
   arka-shell-common/     — design tokens (theme.rs) + typed IPC contract
-  arka-dashboard/        — privacy score, enforcer status, timeline, weekly report
+  arka-dashboard/        — per-setting status, activity timeline, weekly report, system health
   arka-capsule/          — app store front-end (flatpak)
   arka-perms/            — permission manager
   arka-settings/ etc.    — settings, wifi, sound, update, welcome, hotkeys
-arka-design-system/      — canonical design spec v1.0 (tokens, motion, rules)
+arka-design-system/      — canonical design spec v1.1 (tokens, motion, rules)
 arka-icons/              — Arka icon theme (SVG, inherits breeze-dark)
 plymouth-theme-arkaos/   — boot splash (script plugin)
 sddm-theme-arkaos/       — login screen (QML)

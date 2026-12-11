@@ -211,6 +211,17 @@ fn default_wallpaper(look: &str, accent: &str) -> String {
     format!("/usr/share/arka/wallpapers/default-{look}{tail}.png")
 }
 
+const PEAKS_LABEL: &str = "ArkaOS Peaks, lit for the time of day (sunrise and sunset estimated from your time zone)";
+
+/// What Settings shows for the ArkaOS wallpaper: the dynamic Peaks with the green accent when the plugin is installed, otherwise the image path as before.
+fn default_wallpaper_label(look: &str, accent: &str) -> String {
+    if accent != "blue" && std::path::Path::new("/usr/share/plasma/wallpapers/com.github.zzag.dynamic").is_dir() {
+        PEAKS_LABEL.to_string()
+    } else {
+        default_wallpaper(look, accent)
+    }
+}
+
 fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     let b = page_box("Appearance", "Light or dark, green or blue, and your wallpaper. Everything here stays yours to change.");
 
@@ -220,13 +231,17 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     // Read current/custom wallpaper path
     let saved_wp = gtk4::glib::user_config_dir()
         .join("arkaos").join("wallpaper");
-    let current_path = std::fs::read_to_string(&saved_wp)
-        .ok()
-        .unwrap_or_else(|| default_wallpaper(current_look(), current_accent()));
+    let recorded = std::fs::read_to_string(&saved_wp).unwrap_or_default();
+    let recorded = recorded.trim();
+    let current_path = if recorded.is_empty() || recorded.starts_with("/usr/share/arka/wallpapers/default") {
+        default_wallpaper_label(current_look(), current_accent())
+    } else {
+        recorded.to_string()
+    };
 
     let wp_row = adw::ActionRow::new();
     wp_row.set_use_markup(false); // the subtitle is a file path, which may contain & or <
-    wp_row.set_title("Current wallpaper");
+    wp_row.set_title("Wallpaper set here");
     wp_row.set_subtitle(&current_path);
     let wp_img = gtk4::Image::from_icon_name("image-x-generic-symbolic");
     wp_row.add_prefix(&wp_img);
@@ -244,7 +259,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
 
     let reset_row = adw::ActionRow::new();
     reset_row.set_title("Use the ArkaOS wallpaper");
-    reset_row.set_subtitle("The one that matches your look.");
+    reset_row.set_subtitle("The one for your accent: with green, the Peaks that change through the day; with blue, the blue one for your look.");
     let reset_btn = gtk4::Button::with_label("Reset");
     reset_btn.add_css_class("pill");
     reset_btn.set_valign(gtk4::Align::Center);
@@ -307,7 +322,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                 }
                 let custom = std::fs::read_to_string(gtk4::glib::user_config_dir().join("arkaos").join("wallpaper")).unwrap_or_default();
                 if custom.is_empty() || custom.starts_with("/usr/share/arka/wallpapers/default") {
-                    wp.set_subtitle(&default_wallpaper(look, accent));
+                    wp.set_subtitle(&default_wallpaper_label(look, accent));
                 }
             });
         });
@@ -332,7 +347,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                 // Show the wallpaper that is now in use (unless the user picked their own).
                 let custom = std::fs::read_to_string(gtk4::glib::user_config_dir().join("arkaos").join("wallpaper")).unwrap_or_default();
                 if custom.is_empty() || custom.starts_with("/usr/share/arka/wallpapers/default") {
-                    wp.set_subtitle(&default_wallpaper(look, current_accent()));
+                    wp.set_subtitle(&default_wallpaper_label(look, current_accent()));
                 }
             });
         });
@@ -368,8 +383,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     // Wire up Reset button
     let wp_row_ref2 = wp_row.clone();
     reset_btn.connect_clicked(move |_| {
-        let default = default_wallpaper(current_look(), current_accent());
-        apply_wallpaper(default, wp_row_ref2.clone());
+        reset_wallpaper(wp_row_ref2.clone());
     });
 
     // Motion: KDE's own animation setting, which windows, menus and the shell
@@ -1233,6 +1247,31 @@ fn page_box(title: &str, sub: &str) -> gtk4::Box {
 
 fn run_in_terminal(cmd: &str) {
     let _ = Command::new("konsole").args(["-e", "sh", "-c", cmd]).spawn();
+}
+
+/// Forget the picked wallpaper and let arka-wallpaper set the ArkaOS one for the current accent and look.
+fn reset_wallpaper(row: adw::ActionRow) {
+    glib::spawn_future_local(async move {
+        let (look, accent) = (current_look(), current_accent());
+        let ok = gtk4::gio::spawn_blocking(move || {
+            let rec = gtk4::glib::user_config_dir().join("arkaos").join("wallpaper");
+            match std::fs::remove_file(rec) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return false,
+            }
+            Command::new("timeout")
+                .args(["30", "/usr/libexec/arka-wallpaper", "apply", "--force", accent, look])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        }).await.unwrap_or(false);
+        if ok {
+            row.set_subtitle(&default_wallpaper_label(look, accent));
+        } else {
+            row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
+        }
+    });
 }
 
 fn apply_wallpaper(path: String, row: adw::ActionRow) {

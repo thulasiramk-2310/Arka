@@ -118,6 +118,8 @@ COPY systemd/greenboot-set-rollback-trigger.service.d/10-arkaos-stop-at-shutdown
 # Required health check: sddm, arkad and firewalld must be running, or this boot fails and greenboot rolls back.
 COPY greenboot/40-arkaos-services.sh /usr/lib/greenboot/check/required.d/40-arkaos-services.sh
 COPY arka-apply-look /usr/libexec/arka-apply-look
+COPY arka-wallpaper /usr/libexec/arka-wallpaper
+COPY autostart/arka-wallpaper-location.desktop /etc/xdg/autostart/arka-wallpaper-location.desktop
 COPY convert/arka-convert /usr/bin/arka-convert
 COPY apps/arka-install /usr/bin/arka
 COPY arka-install/org.arkaos.install.policy /usr/share/polkit-1/actions/org.arkaos.install.policy
@@ -548,6 +550,41 @@ RUN for look in Dark Light; do for acc in "" -Blue; do \
 # The ArkaWM desktop's pictures as KDE wallpapers too (System Settings > Wallpaper).
 COPY wallpapers/arkawm/ /usr/share/wallpapers/
 
+# One ArkaOS artwork lit for morning, day, evening and night. Plasma's dynamic
+# wallpaper plugin blends between the lighting following the sun, and the same
+# four lightings are also installed as plain wallpapers. The plugin's automatic
+# location is off by default because it asks the system location service, which
+# can look the computer up over the network; arka-wallpaper fills the
+# coordinates from the time zone instead. As shipped, the plugin also starts
+# that service every time the wallpaper loads, even with automatic location off;
+# patch-location.py stops that. The dynamic package has no metadata.json, like the
+# plugin's own sample, so the Image plugin does not list it as a picture it cannot show.
+# Frame order in the AVIF: night, morning, day, evening.
+COPY wallpapers/dynamic/arka-peaks.avif /tmp/arka-peaks.avif
+COPY wallpapers/dynamic/patch-location.py /tmp/patch-location.py
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q plasma-wallpapers-dynamic ImageMagick ImageMagick-heic && \
+    d=/usr/share/wallpapers/ArkaOS-Peaks && mkdir -p $d/contents/images && \
+    cp /tmp/arka-peaks.avif $d/contents/images/dynamic.avif && \
+    for m in Night:0 Morning:1 Day:2 Evening:3; do \
+      name=${m%%:*}; n=${m##*:}; d=/usr/share/wallpapers/ArkaOS-Peaks-$name; \
+      mkdir -p $d/contents/images && \
+      magick "/tmp/arka-peaks.avif[$n]" -quality 92 $d/contents/images/3840x2160.jpg && \
+      printf '{"KPlugin":{"Id":"ArkaOS-Peaks-%s","Name":"ArkaOS Peaks, %s","License":"GPL-3.0-or-later","Authors":[{"Name":"ArkaOS"}]}}\n' "$name" "$name" > $d/metadata.json || exit 1; \
+    done && \
+    python3 -I /tmp/patch-location.py /usr/share/plasma/wallpapers/com.github.zzag.dynamic/contents/ui && \
+    k=/usr/share/plasma/wallpapers/com.github.zzag.dynamic/contents/config/main.xml && \
+    python3 -I -c "import re,sys; p=sys.argv[1]; s=open(p).read(); s,n=re.subn(r'(<entry name=\"AutoDetectLocation\".*?<default>)true(</default>)', r'\1false\2', s, flags=re.S); assert n==1; open(p,'w').write(s)" $k && \
+    python3 -I -c "import sys,xml.etree.ElementTree as E; ns={'k':'http://www.kde.org/standards/kcfg/1.0'}; es=[e for e in E.parse(sys.argv[1]).iter() if e.tag.endswith('entry') and e.get('name')=='AutoDetectLocation']; assert len(es)==1 and es[0].find('k:default',ns).text.strip()=='false', 'AutoDetectLocation default is not false'" $k && \
+    for p in ArkaOS-Peaks/contents/images/dynamic.avif ArkaOS-Peaks-Night/contents/images/3840x2160.jpg ArkaOS-Peaks-Morning/contents/images/3840x2160.jpg ArkaOS-Peaks-Day/contents/images/3840x2160.jpg ArkaOS-Peaks-Evening/contents/images/3840x2160.jpg; do \
+      test -s /usr/share/wallpapers/$p || exit 1; \
+    done && \
+    for n in Night Morning Day Evening; do \
+      test -s /usr/share/wallpapers/ArkaOS-Peaks-$n/metadata.json || exit 1; \
+    done && \
+    rm /tmp/arka-peaks.avif /tmp/patch-location.py && \
+    dnf remove -y -q ImageMagick ImageMagick-heic && \
+    rpm -q plasma-wallpapers-dynamic
+
 # Setup helper and first-login script (here so editing them is a cheap rebuild).
 COPY arkaos-oobe-apply /usr/libexec/arkaos-oobe-apply
 COPY arka-plasma-firstrun /usr/libexec/arka-plasma-firstrun
@@ -710,7 +747,7 @@ COPY lockscreen/arka-lockscreen-patch.py /tmp/arka-lockscreen-patch.py
 RUN python3 /tmp/arka-lockscreen-patch.py && rm /tmp/arka-lockscreen-patch.py
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=arkaos/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=arkaos' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/lib/greenboot/check/required.d/40-arkaos-services.sh /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/libexec/arka-network-settings /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
+    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-wallpaper /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/lib/greenboot/check/required.d/40-arkaos-services.sh /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/libexec/arka-network-settings /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/bin/bootc upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-arkaos-no-auto-reboot.conf && \

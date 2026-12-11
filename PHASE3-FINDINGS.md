@@ -1,5 +1,10 @@
 # Phase 3 Findings — Integrity & Boot Hardening
 
+> **History.** Written on 8 June 2026, when the ArkaOS image was built on CentOS Stream 10.
+> ArkaOS is built on Fedora 44 bootc with KDE Plasma now. Nothing below was checked again on
+> Fedora 44, so the versions, paths and limits are that older base's. For the current boot chain
+> and its limits, see docs/ARCHITECTURE.md ("Boot chain" and "Known platform limits").
+
 ## 1. What's live (verified)
 
 **composefs — read-only rootfs with a fixed layout**

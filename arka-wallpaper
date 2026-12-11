@@ -1,0 +1,246 @@
+#!/bin/bash
+# arka-wallpaper — set the ArkaOS desktop wallpaper, including the dynamic one
+# (the Peaks artwork that changes through the day). Runs as the user inside
+# their Plasma session; changes only that user's desktop settings.
+#
+#   arka-wallpaper coords                    print "LAT LON" for the time zone
+#   arka-wallpaper location                  fill the dynamic wallpaper's coordinates
+#   arka-wallpaper apply [--force] green|blue light|dark
+#   arka-wallpaper --print-js ...            print the Plasma script, send nothing
+#
+# Privacy: the dynamic wallpaper needs a place on Earth to work out sunrise and
+# sunset. We take it from the system time zone, from the tz database on this
+# computer, so nothing goes over the network. The plugin's own automatic
+# location is switched off because it asks the system location service, which
+# can look the computer up over the network. The result is an estimate: one
+# city per time zone, so it can be off by hours of daylight or some minutes
+# of sunrise for places far from that city. The user can type their own
+# coordinates in the wallpaper settings and we leave those alone.
+#
+# Without --force, apply keeps a wallpaper the user picked, and only replaces
+# one that is still an ArkaOS default. ARKA_WALLPAPER_DRY_RUN=1 works like
+# --print-js.
+set -u
+
+AVIF=/usr/share/wallpapers/ArkaOS-Peaks/contents/images/dynamic.avif
+PLUGIN_DIR=${ARKA_WALLPAPER_PLUGIN_DIR:-/usr/share/plasma/wallpapers/com.github.zzag.dynamic}
+STAMP=$HOME/.config/arkaoswallpaperrc
+ZONEINFO=${ARKA_ZONEINFO:-/usr/share/zoneinfo}
+
+DRY=${ARKA_WALLPAPER_DRY_RUN:-0}
+if [ "${1:-}" = "--print-js" ]; then DRY=1; shift; fi
+[ "$DRY" = 1 ] || DRY=0
+
+usage() {
+    echo "usage: arka-wallpaper coords | location | apply [--force] green|blue light|dark" >&2
+    exit 2
+}
+
+# Print "LAT LON" for the system time zone, from the tz database, offline.
+coords() {
+    export LC_ALL=C
+    local zone iso target
+    zone=${ARKA_TZ:-}
+    [ -n "$zone" ] || zone=$(timedatectl show -p Timezone --value 2>/dev/null || true)
+    if [ -z "$zone" ]; then
+        zone=$(readlink /etc/localtime 2>/dev/null || true)
+        zone=${zone#*zoneinfo/}
+    fi
+    case "$zone" in
+        ""|UTC|Etc|Etc/*) return 1 ;;
+        *[!A-Za-z0-9_+/-]*) return 1 ;;
+    esac
+
+    iso=$(lookup_zone "$zone")
+    if [ -z "$iso" ] && [ -r "$ZONEINFO/tzdata.zi" ]; then
+        # A renamed zone (Asia/Calcutta): "L <target> <alias>"; look the target up.
+        target=$(awk -v z="$zone" '$1 == "L" && $3 == z { print $2; exit }' "$ZONEINFO/tzdata.zi")
+        [ -n "$target" ] && iso=$(lookup_zone "$target")
+    fi
+    [ -n "$iso" ] || return 1
+
+    # ISO 6709: +-DDMM+-DDDMM or +-DDMMSS+-DDDMMSS, to decimal degrees.
+    local out lat lon
+    out=$(awk -v s="$iso" 'function dec(p,   sign, d, n, deg, min, sec) {
+            sign = (substr(p, 1, 1) == "-") ? -1 : 1
+            d = substr(p, 2)
+            n = length(d)
+            if (n == 4 || n == 5)      { deg = substr(d, 1, n - 2) + 0; min = substr(d, n - 1, 2) + 0; sec = 0 }
+            else if (n == 6 || n == 7) { deg = substr(d, 1, n - 4) + 0; min = substr(d, n - 3, 2) + 0; sec = substr(d, n - 1, 2) + 0 }
+            else return "bad"
+            return sign * (deg + min / 60 + sec / 3600)
+        }
+        BEGIN {
+            if (!match(substr(s, 2), /[+-]/)) exit 1
+            lat = dec(substr(s, 1, RSTART))
+            lon = dec(substr(s, RSTART + 1))
+            if (lat == "bad" || lon == "bad") exit 1
+            if (lat < 0.005 && lat > -0.005) lat = 0
+            if (lon < 0.005 && lon > -0.005) lon = 0
+            printf "%.2f %.2f\n", lat, lon
+        }') || return 1
+    lat=${out% *}
+    lon=${out#* }
+    [[ $lat =~ ^-?[0-9]{1,3}\.[0-9]{2}$ ]] || return 1
+    [[ $lon =~ ^-?[0-9]{1,3}\.[0-9]{2}$ ]] || return 1
+    printf '%s %s\n' "$lat" "$lon"
+}
+
+# Coordinates of an exact zone name: zone1970.tab first, then zone.tab.
+lookup_zone() {
+    local f r
+    for f in zone1970.tab zone.tab; do
+        [ -r "$ZONEINFO/$f" ] || continue
+        r=$(awk -F'\t' -v z="$1" '$1 !~ /^#/ && $3 == z { print $2; exit }' "$ZONEINFO/$f")
+        [ -n "$r" ] && { printf '%s\n' "$r"; return 0; }
+    done
+    return 0
+}
+
+# Wait (up to 20 s) until plasmashell is on the session bus.
+wait_bus() {
+    local _
+    for _ in $(seq 1 40); do
+        dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+            org.freedesktop.DBus.NameHasOwner string:org.kde.plasmashell 2>/dev/null | grep -q "boolean true" && return 0
+        sleep 0.5
+    done
+    return 1
+}
+
+send_js() {
+    dbus-send --session --print-reply --type=method_call --dest=org.kde.plasmashell \
+        /PlasmaShell org.kde.PlasmaShell.evaluateScript string:"$1" >/dev/null 2>&1
+}
+
+# Send the script; on failure wait for the bus once more and retry once.
+send_js_retry() {
+    send_js "$1" && return 0
+    wait_bus || return 1
+    send_js "$1"
+}
+
+write_stamp() {
+    mkdir -p "$HOME/.config"
+    kwriteconfig6 --file "$STAMP" --group Location --key Latitude "$1"
+    kwriteconfig6 --file "$STAMP" --group Location --key Longitude "$2"
+}
+
+# Plasma script that fills in coordinates on dynamic-wallpaper desktops that
+# still hold ours (or nothing). $1 new latitude, $2 new longitude, $3 and $4
+# the values we last wrote. All four are validated numbers.
+location_js() {
+    local g="['Wallpaper','com.github.zzag.dynamic','General']"
+    printf '%s' "var ds=desktops();for(var i=0;i<ds.length;i++){var d=ds[i];" \
+        "if(d.wallpaperPlugin!=='com.github.zzag.dynamic')continue;" \
+        "d.currentConfigGroup=$g;" \
+        "if(String(d.readConfig('AutoDetectLocation'))==='true')continue;" \
+        "var a=Number(d.readConfig('ManualLatitude')),b=Number(d.readConfig('ManualLongitude'));" \
+        "if(isNaN(a))a=0;if(isNaN(b))b=0;" \
+        "var zero=(Math.abs(a)<0.005&&Math.abs(b)<0.005);" \
+        "var ours=(Math.abs(a-($3))<0.005&&Math.abs(b-($4))<0.005);" \
+        "if(zero||ours){d.writeConfig('ManualLatitude',$1);d.writeConfig('ManualLongitude',$2);d.reloadConfig();}}"
+    printf '\n'
+}
+
+# Plasma script for apply. $1 force (0|1), $2 plugin (dynamic|image),
+# $3 image URL (image plugin only), $4 and $5 coordinates or empty.
+apply_js() {
+    local force=$1 kind=$2 url=$3 lat=$4 lon=$5 set
+    local gd="['Wallpaper','com.github.zzag.dynamic','General']"
+    local gi="['Wallpaper','org.kde.image','General']"
+    # A desktop already on the dynamic wallpaper keeps it when we set the dynamic one again
+    # (already dynamic, leave it: its coordinates and automatic-location choice may be the
+    # user's own; only --force rewrites them). When switching to a plain image it is replaced.
+    local dynmine="(img===''||img==='file://$AVIF')"
+    [ "$kind" = dynamic ] && dynmine=false
+    if [ "$kind" = dynamic ]; then
+        set="d.wallpaperPlugin='com.github.zzag.dynamic';d.currentConfigGroup=$gd;d.writeConfig('Image','file://$AVIF');d.writeConfig('FillMode',2);d.writeConfig('AutoDetectLocation',false);"
+        [ -n "$lat" ] && set="${set}d.writeConfig('ManualLatitude',$lat);d.writeConfig('ManualLongitude',$lon);"
+        set="${set}d.reloadConfig();"
+    else
+        set="d.wallpaperPlugin='org.kde.image';d.currentConfigGroup=$gi;d.writeConfig('Image','$url');d.reloadConfig();"
+    fi
+    printf '%s' "var force=$force;var ds=desktops();for(var i=0;i<ds.length;i++){var d=ds[i];var p=String(d.wallpaperPlugin);var mine=force===1;" \
+        "if(!mine){" \
+        "var img='';" \
+        "if(p==='org.kde.image'){d.currentConfigGroup=$gi;var v=d.readConfig('Image');img=(v===undefined||v===null)?'':String(v);" \
+        "mine=(img===''||img.indexOf('/usr/share/arka/wallpapers/default')>=0||img.indexOf('/usr/share/wallpapers/ArkaOS-Dark')>=0||img.indexOf('/usr/share/wallpapers/ArkaOS-Light')>=0);}" \
+        "else if(p==='com.github.zzag.dynamic'){d.currentConfigGroup=$gd;var w=d.readConfig('Image');img=(w===undefined||w===null)?'':String(w);" \
+        "mine=$dynmine;}}" \
+        "if(mine){$set}}"
+    printf '\n'
+}
+
+cmd_location() {
+    local c lat lon slat slon js
+    c=$(coords) || exit 0
+    lat=${c% *}
+    lon=${c#* }
+    slat=$(kreadconfig6 --file "$STAMP" --group Location --key Latitude 2>/dev/null)
+    slon=$(kreadconfig6 --file "$STAMP" --group Location --key Longitude 2>/dev/null)
+    # With no (or damaged) stamp use values no real coordinate has.
+    [[ $slat =~ ^-?[0-9]{1,3}\.[0-9]{2}$ && $slon =~ ^-?[0-9]{1,3}\.[0-9]{2}$ ]] || { slat=1000; slon=1000; }
+    js=$(location_js "$lat" "$lon" "$slat" "$slon")
+    if [ "$DRY" = 1 ]; then printf '%s\n' "$js"; exit 0; fi
+    wait_bus || exit 0
+    send_js_retry "$js" && write_stamp "$lat" "$lon"
+    exit 0
+}
+
+cmd_apply() {
+    local force=0 accent look custom png js c lat="" lon="" slat slon sent=0
+    if [ "${1:-}" = "--force" ]; then force=1; shift; fi
+    accent=${1:-}
+    look=${2:-}
+    case "$accent" in green|blue) ;; *) usage ;; esac
+    case "$look" in light|dark) ;; *) usage ;; esac
+    [ $# -eq 2 ] || usage
+
+    if [ "$force" = 0 ]; then
+        custom=$(cat "$HOME/.config/arkaos/wallpaper" 2>/dev/null || true)
+        case "$custom" in ""|/usr/share/arka/wallpapers/default*) ;; *) exit 0 ;; esac
+    fi
+
+    if [ "$accent" = green ]; then
+        png=/usr/share/arka/wallpapers/default-$look.png
+    else
+        png=/usr/share/arka/wallpapers/default-$look-blue.png
+    fi
+
+    if [ "$accent" = green ] && [ -d "$PLUGIN_DIR" ]; then
+        if c=$(coords); then lat=${c% *}; lon=${c#* }; fi
+        # A non-forced apply writes the stamp's coordinates when there is a stamp, so the next
+        # `location` run sees them as ours and moves them to the zone then in use.
+        if [ "$force" = 0 ] && [ -n "$lat" ]; then
+            slat=$(kreadconfig6 --file "$STAMP" --group Location --key Latitude 2>/dev/null)
+            slon=$(kreadconfig6 --file "$STAMP" --group Location --key Longitude 2>/dev/null)
+            if [[ $slat =~ ^-?[0-9]{1,3}\.[0-9]{2}$ && $slon =~ ^-?[0-9]{1,3}\.[0-9]{2}$ ]]; then lat=$slat; lon=$slon; fi
+        fi
+        js=$(apply_js "$force" dynamic "" "$lat" "$lon")
+        if [ "$DRY" = 1 ]; then printf '%s\n' "$js"; exit 0; fi
+        wait_bus || exit 0
+        if send_js_retry "$js"; then
+            # A non-forced apply leaves desktops that were already dynamic alone, so it must not
+            # move the stamp that tells location which values are ours; set it only if absent.
+            if [ -n "$lat" ] && { [ "$force" = 1 ] || [ ! -s "$STAMP" ]; }; then write_stamp "$lat" "$lon"; fi
+            exit 0
+        fi
+    else
+        js=$(apply_js "$force" image "file://$png" "" "")
+        if [ "$DRY" = 1 ]; then printf '%s\n' "$js"; exit 0; fi
+        wait_bus && send_js_retry "$js" && sent=1
+    fi
+    # Last resort, only for an explicit reset: the script could not be sent.
+    if [ "$sent" = 0 ] && [ "$force" = 1 ] && [ -f "$png" ]; then
+        plasma-apply-wallpaperimage "$png" >/dev/null 2>&1
+    fi
+    exit 0
+}
+
+case "${1:-}" in
+    coords) [ $# -eq 1 ] || usage; coords || exit 1 ;;
+    location) [ $# -eq 1 ] || usage; cmd_location ;;
+    apply) shift; cmd_apply "$@" ;;
+    *) usage ;;
+esac
