@@ -18,6 +18,11 @@ on:
       - "assets/**"
       - "**.md"
   workflow_dispatch:
+    inputs:
+      layouts:
+        description: "Disk layouts to test, separated by commas (default: all eight; -sboff = Secure Boot off)"
+        required: false
+        default: ""
 
 concurrency:
   group: live-iso-${{ github.ref }}
@@ -31,7 +36,25 @@ jobs:
   iso:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
+    outputs:
+      layouts: ${{ steps.layouts.outputs.json }}
     steps:
+      # The disk layouts the test job runs on (tests/esp/layouts.sh describes them).
+      - name: Choose the disk layouts to test
+        id: layouts
+        env:
+          ASKED: ${{ github.event.inputs.layouts }}
+        run: |
+          all='hp100 win260 win512 small100-room two-esp hp100-endgap hp100-sboff win260-sboff'
+          pick=$all
+          if [ -n "$ASKED" ]; then
+            pick=""
+            for l in $(echo "$ASKED" | tr ',' ' '); do
+              case " $all " in *" $l "*) pick="$pick $l" ;; *) echo "::error::unknown layout $l"; exit 1 ;; esac
+            done
+          fi
+          echo "json=$(echo $pick | tr ' ' '\n' | python3 -c 'import json,sys; print(json.dumps([l for l in sys.stdin.read().split()]))')" >> "$GITHUB_OUTPUT"
+
       - name: Make room (image ~11 GB, live image, ISO ~10 GB)
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/share/swift /usr/local/share/boost
@@ -54,7 +77,7 @@ jobs:
             | head -5 > "$RUNNER_TEMP/isos" || true
           while read -r run sha; do
             git fetch -q --depth=1 origin "$sha" || continue
-            if git diff --quiet "$sha" HEAD -- . ':(exclude)tests/live-iso'; then
+            if git diff --quiet "$sha" HEAD -- . ':(exclude)tests/live-iso' ':(exclude)tests/esp'; then
               echo "Testing the ISO from run $run (built from $sha): only tests/live-iso changed since."
               echo "run=$run" >> "$GITHUB_OUTPUT"
               exit 0
@@ -139,9 +162,10 @@ jobs:
         if: steps.reuse.outputs.run == '' && steps.image.outputs.run == ''
         run: sudo podman build --network=host --pull=newer -t localhost/arka:build .
 
-      - name: Save it as an OCI directory and read its release name
+      - name: Save it as an OCI directory and read its release name and EFI folder
         if: steps.reuse.outputs.run == ''
         run: |
+          set -o pipefail
           ctx=$HOME/live-ctx
           mkdir -p "$ctx"
           cp installer/live/Containerfile installer/live/dracut-live.conf \
@@ -149,6 +173,13 @@ jobs:
           sudo skopeo copy containers-storage:localhost/arka:build "oci:$ctx/image"
           sudo podman run --rm --net=none --entrypoint cat localhost/arka:build /etc/system-release \
             | sudo tee "$ctx/image.system-release"
+          # where the image keeps its shim: its folder name is the EFI/ folder the boot files go to
+          # (bootupd looks in /usr/lib/efi, then /usr/lib/bootupd/updates)
+          sudo podman run --rm --net=none --entrypoint sh localhost/arka:build \
+            -c 'find /usr/lib/efi /usr/lib/bootupd/updates -name shimx64.efi 2>/dev/null || true' \
+            | sudo tee "$ctx/image.efi-vendor"
+          test -s "$ctx/image.system-release"
+          test -s "$ctx/image.efi-vendor"
           sudo du -sh "$ctx/image"
 
       - name: Build the live system
@@ -168,33 +199,84 @@ jobs:
             -v /mnt/out:/output -v "$HOME/iso-work:/work" \
             quay.io/fedora/fedora:44 bash /build-iso.sh
 
-      - name: Test the ISO in a VM (install next to a fake Windows, Secure Boot on)
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          sudo apt-get update -q && sudo apt-get install -y -q qemu-system-x86 qemu-utils gdisk mtools dosfstools socat swtpm swtpm-tools
-          sudo modprobe vhost_vsock
-          mkdir -p "$HOME/ovmf"
-          sudo podman run --rm --network=host quay.io/fedora/fedora:44 bash -c \
-            'dnf install -y -q edk2-ovmf >/dev/null && tar -C /usr/share/edk2/ovmf -c OVMF_CODE_4M.secboot.qcow2 OVMF_VARS_4M.secboot.qcow2' \
-            | tar -x -C "$HOME/ovmf"
-          sudo OVMF_CODE="$HOME/ovmf/OVMF_CODE_4M.secboot.qcow2" OVMF_VARS="$HOME/ovmf/OVMF_VARS_4M.secboot.qcow2" \
-            bash tests/live-iso/run.sh /mnt/out/arkaos-live.iso /mnt/test-out
-
-      - name: Keep the test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: live-iso-test
-          path: /mnt/test-out/
-          retention-days: 7
-
-      # Kept even when the test fails, so a test-only fix can reuse it.
+      # Kept even when a test fails, and handed to the test jobs. When this run reused an
+      # earlier ISO it is uploaded again, so the test jobs always take it from here.
       - name: Keep the ISO
-        if: always() && steps.iso.outcome == 'success'
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: arkaos-live-iso
           path: /mnt/out/
           retention-days: 3
           compression-level: 0
+
+  # One job per disk layout: install into it with Secure Boot on, and check Windows is untouched,
+  # starts through the firmware and GRUB entries, and still starts after ArkaOS's partitions are
+  # deleted (tests/live-iso/run.sh).
+  test:
+    needs: iso
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: ${{ fromJSON(needs.iso.outputs.layouts) }}
+    steps:
+      - name: Make room (the ISO is ~10 GB; the install writes about as much again)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/share/swift /usr/local/share/boost
+          sudo mkdir -p /mnt/out /mnt/tmp /mnt/test-out
+          sudo chown "$USER" /mnt/out
+          df -h / /mnt
+
+      - uses: actions/checkout@v4
+
+      - name: Download the ISO
+        uses: actions/download-artifact@v4
+        with:
+          name: arkaos-live-iso
+          path: /mnt/out
+
+      - name: Check the downloaded ISO
+        run: cd /mnt/out && sha256sum -c arkaos-live.iso.sha256
+
+      - name: Install the test tools
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-system-x86 qemu-utils gdisk mtools dosfstools socat swtpm swtpm-tools \
+            sbsigntool libarchive-tools python3-venv openssl
+          sudo modprobe vhost_vsock
+
+      # Fedora's Secure Boot firmware, and the fake Windows: the UEFI Shell from Fedora's edk2-ovmf,
+      # signed with a throwaway key whose certificate is added to the firmware's db.
+      - name: Make the Secure Boot firmware and the fake Windows
+        run: |
+          mkdir -p "$HOME/ovmf" "$HOME/fw"
+          sudo podman run --rm --network=host quay.io/fedora/fedora:44 bash -c \
+            'dnf install -y -q edk2-ovmf >/dev/null && tar -C /usr/share/edk2/ovmf -c OVMF_CODE_4M.secboot.qcow2 OVMF_VARS_4M.secboot.qcow2' \
+            | tar -x -C "$HOME/ovmf"
+          sudo bash tests/esp/fake-windows.sh "$HOME/fw"
+          sudo OVMF_VARS="$HOME/ovmf/OVMF_VARS_4M.secboot.qcow2" bash tests/esp/sign-fake-windows.sh "$HOME/fw"
+
+      - name: Test the install (${{ matrix.layout }})
+        run: |
+          sudo TMPDIR=/mnt/tmp OVMF_CODE="$HOME/ovmf/OVMF_CODE_4M.secboot.qcow2" FAKE_WINDOWS_DIR="$HOME/fw" \
+            bash tests/live-iso/run.sh /mnt/out/arkaos-live.iso /mnt/test-out ${{ matrix.layout }}
+
+      - name: Summary
+        if: always()
+        run: |
+          cat /mnt/test-out/summary.txt 2>/dev/null || echo "no summary: the test did not get far enough"
+          cat /mnt/test-out/summary.txt >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          ! grep -q '^FAIL' /mnt/test-out/summary.txt
+          grep -q '^PASS' /mnt/test-out/summary.txt
+
+      - name: Keep the test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-iso-test-${{ matrix.layout }}
+          path: /mnt/test-out/
+          retention-days: 7

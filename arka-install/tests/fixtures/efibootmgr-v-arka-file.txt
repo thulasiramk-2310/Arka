@@ -1,0 +1,5 @@
+BootCurrent: 0003
+BootOrder: 0003,0001,0004
+Boot0001* Windows Boot Manager	HD(1,GPT,5e1a6c40-8f31-4b52-9c0d-1a2b3c4d5e6f,0x800,0x32000)/File(\EFI\Microsoft\Boot\bootmgfw.efi)WINDOWS.........x...
+Boot0003* ArkaOS	HD(6,GPT,a4a40000-0000-4000-8000-000000000106,0x103a0000,0x100000)/File(\EFI\fedora\shimx64.efi)
+Boot0004* USB HDD: Example Stick	PciRoot(0x0)/Pci(0x14,0x0)/USB(2,0)/HD(1,MBR,0x1234abcd,0x800,0x1000)

@@ -53,8 +53,9 @@ impl Disk {
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Row {
-    pub label: Option<String>,
+    #[serde(default)]
     pub raw_size: Option<u64>,
+    #[serde(default)]
     pub activity: String,
 }
 
@@ -69,16 +70,16 @@ pub struct Plan {
     pub entry_label: String,
     pub warnings: Vec<String>,
     pub review: Vec<String>,
+    /// What ArkaOS looks like in Windows' Disk Management; shown as given on the last page.
+    #[serde(default)]
+    pub windows_view: String,
 }
 
 impl Plan {
-    /// Size of the ArkaOS system partition this plan creates.
-    pub fn root_size(&self) -> u64 {
-        self.rows
-            .iter()
-            .filter(|r| r.activity == "create" && r.label.as_deref() == Some("arka-root"))
-            .filter_map(|r| r.raw_size)
-            .sum()
+    /// Total size of every partition this plan creates (boot, system and, when ArkaOS makes its
+    /// own, the EFI partition). Rows kept as they are do not count.
+    pub fn created_size(&self) -> u64 {
+        self.rows.iter().filter(|r| r.activity == "create").filter_map(|r| r.raw_size).sum()
     }
 }
 
@@ -91,6 +92,9 @@ pub struct Outcome {
     pub boot_entry: Option<String>,
     /// Shown once on the last page; the backend never logs it.
     pub recovery_key: Option<String>,
+    /// The installer's firmware check line; non-empty only when that check passed.
+    #[serde(default)]
+    pub firmware: String,
 }
 
 /// What the backend said: a result, or a refusal / error message meant for the person.
@@ -199,6 +203,7 @@ impl PartialEq for Outcome {
             && self.windows_boot_files_unchanged == o.windows_boot_files_unchanged
             && self.boot_entry == o.boot_entry
             && self.recovery_key == o.recovery_key
+            && self.firmware == o.firmware
     }
 }
 
@@ -374,7 +379,7 @@ pub fn choices(d: &Disk, free: &Said<Plan>, empty: &Said<Plan>, erase: &Said<Pla
             disk_line: disk_line.clone(),
             sub: format!(
                 "ArkaOS gets {} of free space. The partitions already on this disk are kept as they are.",
-                gb(p.root_size() + (2 * GIB))
+                gb(p.created_size())
             ),
             refused: None,
             warnings: warnings(free),
@@ -489,14 +494,28 @@ mod tests {
             encrypt: true,
             tpm: false,
             rows: vec![
-                Row { label: Some("arka-boot".into()), raw_size: Some(2 * GIB), activity: "create".into() },
-                Row { label: Some("arka-root".into()), raw_size: Some(root), activity: "create".into() },
-                Row { label: Some("Basic data partition".into()), raw_size: Some(24 * GIB), activity: "unchanged".into() },
+                Row { raw_size: Some(2 * GIB), activity: "create".into() },
+                Row { raw_size: Some(root), activity: "create".into() },
+                Row { raw_size: Some(24 * GIB), activity: "unchanged".into() },
             ],
             entry_label: "ArkaOS".into(),
             warnings: vec![],
             review: vec![],
+            windows_view: String::new(),
         })
+    }
+
+    #[test]
+    fn subtitle_counts_every_created_partition() {
+        let mut p = plan(48 * GIB);
+        if let Said::Ok(p) = &mut p {
+            p.rows.push(Row { raw_size: Some(512 << 20), activity: "create".into() });
+            // a kept partition (placeholder) is not counted
+            p.rows.push(Row { raw_size: Some(100 << 20), activity: "unchanged".into() });
+            assert_eq!(p.created_size(), 50 * GIB + (512 << 20));
+        }
+        let c = choices(&disk(true, 4, 50 * GIB), &p, &Said::Refused("x".into()), &plan(77 * GIB));
+        assert!(c[0].sub.starts_with("ArkaOS gets 50.5 GB of free space"), "{}", c[0].sub);
     }
 
     #[test]
