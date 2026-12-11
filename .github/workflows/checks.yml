@@ -38,6 +38,10 @@ on:
       - "scripts/test-flathub-setup.py"
       - "greenboot/**"
       - "scripts/test-greenboot-check.py"
+      - "scripts/test-nvidia-check.py"
+      - "Containerfile.nvidia"
+      - "nvidia/**"
+      - "apps/**"
       - "scripts/qml/**"
   pull_request:
     paths:
@@ -76,6 +80,10 @@ on:
       - "scripts/test-flathub-setup.py"
       - "greenboot/**"
       - "scripts/test-greenboot-check.py"
+      - "scripts/test-nvidia-check.py"
+      - "Containerfile.nvidia"
+      - "nvidia/**"
+      - "apps/**"
       - "scripts/qml/**"
   workflow_dispatch:
 
@@ -105,6 +113,13 @@ jobs:
         run: sh -n flathub/arka-flathub-setup && python3 scripts/test-flathub-setup.py
       - name: Test the greenboot service check with fake systemctl and sleep
         run: bash -n greenboot/40-arkaos-services.sh && shellcheck greenboot/40-arkaos-services.sh && python3 scripts/test-greenboot-check.py
+      - name: Test the NVIDIA driver check with a fake sysfs, mokutil and sleep, and the NVIDIA image's inline scripts
+        run: |
+          bash -n greenboot/45-arka-nvidia.sh && shellcheck greenboot/45-arka-nvidia.sh nvidia/rpmfusion-trust.sh
+          python3 scripts/test-nvidia-check.py
+          mkdir -p /tmp/nvx
+          awk -v d=/tmp/nvx '/^RUN .*<<.EOF.$/{n++;f=d"/s"n".sh";on=1;next} on&&/^EOF$/{on=0;next} on{print > f}' Containerfile.nvidia
+          for f in /tmp/nvx/*.sh; do bash -n "$f" && shellcheck -s bash "$f"; done
       - name: Test the network settings helper's call order and failure paths with fake commands
         run: python3 scripts/test-network-settings.py
       - name: Test the wallpaper helper's arguments and the place it picks from the time zone
