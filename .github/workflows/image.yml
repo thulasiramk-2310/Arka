@@ -95,16 +95,15 @@ jobs:
           sudo podman rmi localhost/arka:build
           sudo podman image inspect localhost/arka:chunked --format '{{len .RootFS.Layers}} layers'
 
+      # latest is moved only after the image is signed (last step): installed machines refuse an
+      # unsigned image, so a failed signing must leave latest where it was.
       - name: Push
         if: github.ref == 'refs/heads/master'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
-          ver=44.$(date -u +%Y%m%d)
-          sudo podman push --digestfile digest localhost/arka:chunked "docker://$IMAGE:latest"
-          sudo podman push localhost/arka:chunked "docker://$IMAGE:$ver"
-          sudo podman push localhost/arka:chunked "docker://$IMAGE:sha-${GITHUB_SHA::7}"
+          sudo podman push --digestfile digest localhost/arka:chunked "docker://$IMAGE:sha-${GITHUB_SHA::7}"
           echo "DIGEST=$(sudo cat digest)" >> "$GITHUB_ENV"
 
       # test/* branches publish only to the candidate tags, never to latest, so an image can be made
@@ -133,6 +132,18 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cosign login ghcr.io -u "${{ github.actor }}" -p "$TOKEN"
-          cosign sign -y --key env://COSIGN_PRIVATE_KEY "$IMAGE@$DIGEST"
+          for try in 1 2 3; do
+            cosign sign -y --key env://COSIGN_PRIVATE_KEY "$IMAGE@$DIGEST" && break
+            echo "signing failed (try $try)"; sleep 60
+          done
           cosign verify --key cosign.pub "$IMAGE@$DIGEST" > /dev/null
-          echo "Published and signed: $IMAGE@$DIGEST"
+          echo "Signed: $IMAGE@$DIGEST"
+
+      - name: Publish the signed image
+        if: github.ref == 'refs/heads/master'
+        run: |
+          ver=44.$(date -u +%Y%m%d)
+          for tag in "$ver" latest; do
+            sudo skopeo copy --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$IMAGE:$tag"
+          done
+          echo "Published: $IMAGE@$DIGEST"
