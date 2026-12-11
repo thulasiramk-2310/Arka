@@ -76,7 +76,7 @@ if [ "$sb" = on ]; then
     if mokutil --test-key "$CERT" >/dev/null 2>&1; then
         reason="$reason Secure Boot is on and the ArkaOS key is enrolled, so the key is probably not the cause. See: journalctl -k | grep -i nvidia"
     else
-        reason="$reason Secure Boot is on and the ArkaOS key is not enrolled on this computer, so the kernel refuses the NVIDIA module. Run: arka gpu enable (and finish the blue enrolment screen on the next start), or go back with: arka gpu disable"
+        reason="$reason Secure Boot is on and the ArkaOS key is not enrolled on this computer, so the kernel refuses the NVIDIA module. Run: sudo arka gpu enable (and finish the blue enrolment screen on the next start), or go back with: sudo arka gpu disable"
     fi
 elif [ "$sb" = off ]; then
     reason="$reason Secure Boot is off, so the key is not the cause. See: journalctl -k | grep -i nvidia"
