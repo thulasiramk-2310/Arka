@@ -213,6 +213,18 @@ class Enable(unittest.TestCase):
         self.assertEqual(code, 5)
         self.assertIn("couldn't switch", err)
 
+    def test_failed_switch_cancels_the_pending_key(self):
+        h = Harness(sb="enabled", enrolled=False, switch_rc=5)
+        h.go("enable", "--yes")
+        self.assertEqual(h.ran("mokutil", "--revoke-import"), [["mokutil", "--revoke-import"]])
+
+    def test_on_the_variant_without_the_key_enrols_it(self):
+        h = Harness(booted=NVIDIA, sb="enabled", enrolled=False, answers=[False])
+        code, out, _ = h.go("enable")
+        self.assertEqual(code, 0)
+        self.assertEqual(h.ran("mokutil", "--import"), [["mokutil", "--import", "/cert.der"]])
+        self.assertEqual(h.ran("bootc", "switch"), [])
+
     def test_unknown_secure_boot_state_refuses(self):
         h = Harness(sb="")
         code, _, err = h.go("enable", "--yes")

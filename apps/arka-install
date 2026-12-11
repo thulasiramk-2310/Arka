@@ -414,6 +414,12 @@ def gpu_enable(args, tag):
             "Use --any only if you know this is wrong.")
     booted, staged = bootc_images()
     if on_variant(booted) or on_variant(staged):
+        if secure_boot() == "on" and not key_enrolled():
+            if run(["mokutil", "--import", CERT])[0] != 0:
+                die("couldn't prepare the key enrolment, so nothing was changed.")
+            print("Finish the blue enrolment screen on the next start, so the NVIDIA module can load.")
+            offer_reboot()
+            return
         print("This computer is already on, or about to start, the NVIDIA image. Nothing changed.")
         return
     if not trust_entries_present():
@@ -427,11 +433,14 @@ def gpu_enable(args, tag):
         if not ask("Switch to the NVIDIA image?"):
             print("Nothing changed." + ("" if sys.stdin.isatty() else " (It won't switch without asking: run it in a terminal, or add --yes.)"))
             sys.exit(3)
-    if sb == "on" and not key_enrolled():
-        if run(["mokutil", "--import", CERT])[0] != 0:
-            die("couldn't prepare the key enrolment, so nothing was changed.")
+    importing = sb == "on" and not key_enrolled()
+    if importing and run(["mokutil", "--import", CERT])[0] != 0:
+        die("couldn't prepare the key enrolment, so nothing was changed.")
     code, _ = run(["bootc", "switch", f"{IMAGE_NVIDIA}:{tag}"])
     if code != 0:
+        # Don't leave a key enrolment waiting for an image that never arrived.
+        if importing:
+            run(["mokutil", "--revoke-import"])
         die("bootc couldn't switch to the NVIDIA image.", code or 1)
     print("The NVIDIA image is ready for the next start.")
     offer_reboot()
