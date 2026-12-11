@@ -399,7 +399,11 @@ pub fn apply(p: &Plan) -> Result<Outcome, String> {
 
     let recovery_key = if p.encrypt {
         step("keys");
-        Some(enroll(&root, pin.as_deref())?)
+        let key = enroll(&root, pin.as_deref())?;
+        // Sent at once, not only with the final result: a later step can fail on a system that is
+        // already installed, and the key cannot be shown again. Never logged.
+        println!("{}", serde_json::json!({"event": "recovery_key", "key": key}));
+        Some(key)
     } else {
         None
     };
