@@ -269,31 +269,19 @@ t=$(marker_wait "$OUT/installed-serial.log" 180) || fail "Windows did not start 
 pass "Windows via firmware entry, Secure Boot $SB (Boot$WINNUM, $t s)"
 for _ in $(seq 30); do vm_gone && break; sleep 2; done; kill_vm
 
-# 8. Windows through the GRUB entry: boot the installed system again and ask GRUB for it once.
+# 8. Windows through the GRUB entry, picked on the menu as a person would. grub2-reboot cannot do
+# this: the static GRUB config bootupd installs does not read next_entry.
 log "boot the installed disk again, for the GRUB entry"
 tpm_on
 vm installed2 "${TPM_ARGS[@]}"
-unlock installed2 "secret"
-method=grub2-reboot
-# /boot is mounted read-only on ArkaOS: grub2-reboot writes /boot/grub2/grubenv.
-if S 'mount -o remount,rw /boot && grub2-reboot Windows' > "$OUT/grub2-reboot.txt" 2>&1; then
-  S 'systemctl reboot' 2>/dev/null || true
-  t=$(marker_wait "$OUT/installed2-serial.log" 120) || t=""
-else
-  t=""
-fi
-if [ -z "$t" ]; then
-  # grub2-reboot did nothing (or is not there): pick the entry on the menu with the keyboard.
-  method=keys
-  log "grub2-reboot did not start Windows: trying the keys (down, then return)"
-  python3 "$H/qmp.py" "$W/qmp" quit 2>/dev/null || true; sleep 3; kill_vm
-  tpm_on
-  vm installed3 "${TPM_ARGS[@]}"
-  sleep 12
-  python3 "$H/qmp.py" "$W/qmp" key down ret || true
-  t=$(marker_wait "$OUT/installed3-serial.log" 120) || fail "Windows did not start through the GRUB entry (grub2-reboot and keys both tried)"
-fi
-pass "Windows via GRUB entry, Secure Boot $SB ($method, $t s)"
+# The menu stays 5 s and when it appears cannot be seen from here, so press End once a second while
+# the firmware and GRUB start. The first press GRUB reads stops the countdown and selects the last
+# entry, Windows (custom.cfg is sourced last); the firmware ignores the key.
+for _ in $(seq 20); do python3 "$H/qmp.py" "$W/qmp" key end || true; done
+shot grub-menu
+python3 "$H/qmp.py" "$W/qmp" key ret || true
+t=$(marker_wait "$OUT/installed2-serial.log" 120) || fail "Windows did not start through the GRUB entry"
+pass "Windows via GRUB entry, Secure Boot $SB ($t s)"
 for _ in $(seq 30); do vm_gone && break; sleep 2; done; kill_vm
 
 # 9. hp100: the recovery key, without the TPM.
