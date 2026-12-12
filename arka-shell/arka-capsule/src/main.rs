@@ -1229,7 +1229,7 @@ fn about(st: &S) {
         .application_name("App Library")
         .application_icon("arka-capsule")
         .developer_name("ArkaOS contributors")
-        .developers(vec!["Thulasi Ram K", "ArkaOS contributors"])
+        .developers(vec!["ArkaOS"])
         .license_type(gtk4::License::Gpl30)
         .website("https://github.com/thulasiramk-2310/Arka")
         .issue_url("https://github.com/thulasiramk-2310/Arka/issues")
