@@ -32,3 +32,16 @@ If Fedora updates crystal-dock and the patch no longer applies, the image
 build stops instead of shipping the dock without it.
 
 Every setting stays changeable from the dock's right-click menu.
+
+`arkaos-discovery.patch` fixes three things in how the dock finds apps:
+
+- it watches the nearest existing parent of an application folder that does not
+  exist yet (the Flatpak export folder before the first Flatpak install), so a
+  later install is noticed;
+- after the list of apps reloads, the dock matches its launchers and open
+  windows again, so an icon that was not found earlier is looked up again;
+- a window with no launcher and no icon of its own gets the theme's generic
+  application icon, not an empty picture.
+
+A change made inside an existing `.desktop` file, without creating or
+renaming a file, is not noticed until the next reload.
