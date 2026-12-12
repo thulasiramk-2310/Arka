@@ -1,0 +1,179 @@
+diff --git a/src/model/application_menu_config.cc b/src/model/application_menu_config.cc
+index 6141981..3e0d08f 100644
+--- a/src/model/application_menu_config.cc
++++ b/src/model/application_menu_config.cc
+@@ -63,15 +63,45 @@ bool isHidden(const DesktopFile& desktopFile) {
+ 
+ ApplicationMenuConfig::ApplicationMenuConfig(const QStringList& entryDirs)
+     : entryDirs_(entryDirs),
+-      fileWatcher_(entryDirs),
+       desktopEnv_(DesktopEnv::getDesktopEnv()) {
+   initCategories();
+   initSystemCategories();
+   loadEntries();
++  reloadTimer_.setSingleShot(true);
++  reloadTimer_.setInterval(500 /* msecs */);
++  connect(&reloadTimer_, SIGNAL(timeout()), this, SLOT(reload()));
++  updateWatches();
+   connect(&fileWatcher_, SIGNAL(directoryChanged(const QString&)),
+-          this, SLOT(reload()));
+-  connect(&fileWatcher_, SIGNAL(fileChanged(const QString&)),
+-          this, SLOT(reload()));
++          this, SLOT(onDirectoryChanged(const QString&)));
++}
++
++bool ApplicationMenuConfig::updateWatches() {
++  bool newEntryDir = false;
++  for (const QString& entryDir : entryDirs_) {
++    QString path = QDir::cleanPath(entryDir);
++    if (QDir::root().exists(path)) {
++      if (!watchedEntryDirs_.contains(path)) {
++        watchedEntryDirs_.append(path);
++        newEntryDir = true;
++      }
++      fileWatcher_.addPath(path);
++      continue;
++    }
++    // QFileSystemWatcher skips a missing path, so watch the nearest parent that
++    // exists. When that parent gains the next level, this runs again and moves down.
++    while (path != "/" && !QDir::root().exists(path)) {
++      path = QFileInfo(path).path();
++    }
++    fileWatcher_.addPath(path);
++  }
++  return newEntryDir;
++}
++
++void ApplicationMenuConfig::onDirectoryChanged(const QString& path) {
++  const bool newEntryDir = updateWatches();
++  if (newEntryDir || watchedEntryDirs_.contains(path)) {
++    reloadTimer_.start();
++  }
+ }
+ 
+ QStringList ApplicationMenuConfig::getEntryDirs() {
+diff --git a/src/model/application_menu_config.h b/src/model/application_menu_config.h
+index fd96f7c..557ad5a 100644
+--- a/src/model/application_menu_config.h
++++ b/src/model/application_menu_config.h
+@@ -30,6 +30,7 @@
+ #include <QObject>
+ #include <QString>
+ #include <QStringList>
++#include <QTimer>
+ 
+ #include "application_menu_entry.h"
+ #include <desktop/desktop_env.h>
+@@ -73,7 +74,16 @@ class ApplicationMenuConfig : public QObject {
+  public slots:
+   void reload();
+ 
++ private slots:
++  void onDirectoryChanged(const QString& path);
++
+  private:
++  // Watches every entry directory that exists and, for one that does not exist yet
++  // (for example the Flatpak export directory before the first Flatpak install),
++  // its nearest existing parent, so that the directory is noticed once it appears.
++  // Returns true if an entry directory is being watched that was not watched before.
++  bool updateWatches();
++
+   // Initializes application categories.
+   void initCategories();
+ 
+@@ -113,6 +123,10 @@ class ApplicationMenuConfig : public QObject {
+   std::unordered_map<std::string, const ApplicationEntry*> names_;
+ 
+   QFileSystemWatcher fileWatcher_;
++  // Entry directories that are being watched themselves, not through a parent.
++  QStringList watchedEntryDirs_;
++  // Joins the bursts of changes that one install makes into a single reload.
++  QTimer reloadTimer_;
+ 
+   DesktopEnv* desktopEnv_;
+ 
+diff --git a/src/model/application_menu_config_test.cc b/src/model/application_menu_config_test.cc
+index 17f34b4..aa8846d 100644
+--- a/src/model/application_menu_config_test.cc
++++ b/src/model/application_menu_config_test.cc
+@@ -20,6 +20,8 @@
+ 
+ #include <unordered_map>
+ 
++#include <QDir>
++#include <QSignalSpy>
+ #include <QString>
+ #include <QTemporaryDir>
+ #include <QTest>
+@@ -40,6 +42,8 @@ class ApplicationMenuConfigTest: public QObject {
+   void loadEntries_singleDir();
+   void loadEntries_multipleDirs();
+   void tryMatchingApplicationId();
++  void watch_directoryCreatedAfterStart();
++  void watch_entryAddedToExistingDir();
+ 
+  private:
+ 
+@@ -234,6 +238,35 @@ void ApplicationMenuConfigTest::tryMatchingApplicationId() {
+            "sonic unleashed shortcut");
+ }
+ 
++// The Flatpak export directory does not exist until the first Flatpak install.
++void ApplicationMenuConfigTest::watch_directoryCreatedAfterStart() {
++  QTemporaryDir root;
++  QVERIFY(root.isValid());
++  const QString entryDir = root.path() + "/flatpak/exports/share/applications";
++  ApplicationMenuConfig config({entryDir});
++  QVERIFY(!config.findApplication("brave"));
++
++  QSignalSpy changed(&config, SIGNAL(configChanged()));
++  QVERIFY(QDir().mkpath(entryDir));
++  writeEntry(entryDir + "/brave.desktop",
++             {"brave", "Brave", "Web Browser", "brave", "brave", ""}, "Network");
++  QVERIFY(changed.wait(5000));
++  QVERIFY(config.findApplication("brave"));
++}
++
++void ApplicationMenuConfigTest::watch_entryAddedToExistingDir() {
++  QTemporaryDir entryDir;
++  QVERIFY(entryDir.isValid());
++  ApplicationMenuConfig config({entryDir.path()});
++  QVERIFY(!config.findApplication("brave"));
++
++  QSignalSpy changed(&config, SIGNAL(configChanged()));
++  writeEntry(entryDir.path() + "/brave.desktop",
++             {"brave", "Brave", "Web Browser", "brave", "brave", ""}, "Network");
++  QVERIFY(changed.wait(5000));
++  QVERIFY(config.findApplication("brave"));
++}
++
+ }  // namespace crystaldock
+ 
+ QTEST_GUILESS_MAIN(crystaldock::ApplicationMenuConfigTest)
+diff --git a/src/view/dock_panel.cc b/src/view/dock_panel.cc
+index e08f612..4655982 100644
+--- a/src/view/dock_panel.cc
++++ b/src/view/dock_panel.cc
+@@ -136,6 +136,9 @@ DockPanel::DockPanel(MultiDockView* parent, MultiDockModel* model, int dockId)
+           this, SLOT(onCurrentActivityChanged()));
+   connect(model_, SIGNAL(appearanceOutdated()), this, SLOT(update()));
+   connect(model_, SIGNAL(appearanceChanged()), this, SLOT(reload()));
++  // A new, changed or removed application launcher: match the windows and launchers
++  // again, so an icon that could not be found before is looked up again.
++  connect(model_, SIGNAL(applicationMenuConfigChanged()), this, SLOT(reload()));
+   connect(model_, SIGNAL(dockLaunchersChanged(int)),
+           this, SLOT(onDockLaunchersChanged(int)));
+ }
+@@ -1381,8 +1384,11 @@ bool DockPanel::addTask(const WindowInfo* task) {
+     items_.insert(items_.begin() + i, std::make_unique<Program>(
+         this, model_, appId, label, orientation_, taskIcon, minSize_, maxSize_));
+   } else {
++    // Neither a launcher nor the window names an icon we can load: show the theme's
++    // generic application icon instead of an empty picture.
++    QPixmap fallbackIcon = loadIcon("application-x-executable", kIconLoadSize);
+     items_.insert(items_.begin() + i, std::make_unique<Program>(
+-        this, model_, appId, label, orientation_, QPixmap(), minSize_, maxSize_));
++        this, model_, appId, label, orientation_, fallbackIcon, minSize_, maxSize_));
+   }
+   items_[i]->addTask(task);
+ 
