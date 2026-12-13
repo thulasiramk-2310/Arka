@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check sandbox launch arguments using a fake bwrap and temporary home."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,9 @@ HOST_BUS = f'/run/user/{os.getuid()}/bus'
 
 
 def host_has_portal_inputs():
-    """The wrapper starts the portal proxy only where the proxy program and the session bus exist."""
+    """The wrapper starts the portal proxy only where the proxy program, the session bus and the portal's document folder exist."""
+    if not os.path.isdir(f'/run/user/{os.getuid()}/doc/by-app/{APP_ID}'):
+        return False
     try:
         return os.access('/usr/bin/xdg-dbus-proxy', os.X_OK) and stat.S_ISSOCK(os.stat(HOST_BUS).st_mode)
     except OSError:
@@ -61,7 +64,7 @@ class WrapperTests(unittest.TestCase):
         # Stands in for bubblewrap: prints the arguments (the proxy's call goes to the pipe the
         # wrapper reads its ready byte from), logs every call, and saves /.flatpak-info.
         fake.write_text("""#!/usr/bin/python3
-import json, os, sys
+import json, os, sys, time
 args = sys.argv[1:]
 with open(os.environ['FAKE_LOG'], 'a') as log:
     log.write(json.dumps(args) + '\\n')
@@ -71,7 +74,11 @@ if '/.flatpak-info' in args:
         info.write(os.read(fd, 4096))
 if 'xdg-dbus-proxy' in ' '.join(args) and os.environ.get('FAKE_PROXY_FAILS'):
     sys.exit(1)
-print(json.dumps(args))
+print(json.dumps(args), flush=True)
+if '--info-fd' in args:
+    # The proxy's sandbox: reports its process number and runs until the wrapper stops it.
+    os.write(int(args[args.index('--info-fd') + 1]), json.dumps({'child-pid': os.getpid()}).encode())
+    time.sleep(10)
 """)
         fake.chmod(0o755)
         # Stands in for the desktop's answer about light or dark.
@@ -333,6 +340,22 @@ print(json.dumps(args))
         self.assertNotIn(HOST_BUS, args)
         self.assertEqual(args[-2:], ['/usr/bin/firefox-unwrapped', 'https://example.invalid/'])
         self.assertEqual(list((Path(HOST_BUS).parent / 'arkaos-firefox').glob('proxy-*')), [])
+
+    @needs_portal
+    def test_a_second_start_waits_for_the_first_to_be_reachable(self):
+        lock = Path(f'/run/user/{os.getuid()}/arkaos-firefox/start.lock')
+        self.run_wrapper()  # makes the folder and the lock file
+        self.assertTrue(lock.is_file())
+        with open(lock, 'w') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)  # a Firefox that is still starting
+            second = subprocess.Popen(['bash', str(self.wrapper)], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                second.wait(timeout=1.5)
+            # A forgetting window never joins another, so it has nothing to wait for.
+            self.assertEqual(self.run_wrapper('--forget').returncode, 0)
+        out, _ = second.communicate(timeout=5)
+        self.assertEqual(second.returncode, 0)
+        self.assertIn('--clearenv', json.loads(out))
 
     def test_policies_send_the_file_dialog_through_the_portal(self):
         policies = json.loads((REPO / 'firefox-policies.json').read_text())['policies']

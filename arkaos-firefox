@@ -416,10 +416,30 @@ if [[ "${1:-}" == "--shell" ]]; then
     exit
 fi
 
+# A double click starts Firefox twice. The second one can only open a window in the first once
+# the first has its name on the bus; before that it stopped with "Firefox is already running".
+# (Firefox has a lock for this in /tmp, but every sandbox has its own /tmp.) So each start
+# holds a lock until a Firefox can be reached, for 20 seconds at most, and the next one waits.
+wait_for_start() {
+    [[ -n "$PROXY_PID" && ! -L "$PROXY_DIR/start.lock" ]] || return 0
+    exec 5>"$PROXY_DIR/start.lock" || return 0
+    flock -w 20 5 || true
+    (
+        for (( i = 0; i < 100; i++ )); do
+            # The wrapper is gone, so its Firefox is too.
+            kill -0 "$$" 2>/dev/null || break
+            ! busctl --user --acquired --no-legend list 2>/dev/null | grep -q '^org\.mozilla\.firefox\.' || break
+            sleep 0.2
+        done
+    ) </dev/null >/dev/null 2>&1 7<&- &
+    exec 5>&-
+}
+
 # A forgetting window must not hand its pages to a running window, whose
 # profile is kept: that profile has the same path inside every sandbox.
 if (( FORGET )); then
     launch "${BROWSER}" --no-remote "$@"
 else
+    wait_for_start
     launch "${BROWSER}" "$@"
 fi
