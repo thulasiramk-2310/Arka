@@ -6,6 +6,7 @@ ArkaOS keeps the operating system in one read-only image, so you do not install 
 |---|---|
 | A desktop app (browser, editor, chat, media player) | The App Library (Flathub, as Flatpak apps) |
 | Compilers, language runtimes, command-line programs | A toolbox or distrobox container |
+| Docker images, Compose files, a test Kubernetes cluster | Podman, which is already there |
 | A GUI app that only exists in a container | A distrobox container, then `distrobox-export` |
 | Something the system itself must have | Last resort: `rpm-ostree install` |
 
@@ -48,6 +49,36 @@ distrobox-export --app htop
 ```
 
 An entry named "Htop (on box)" then appears in your applications list. Take it away again with `distrobox-export --app htop --delete`. Run both commands inside the container. Replace `htop` with the app's name.
+
+## Docker, Compose and Kubernetes
+
+Podman is on the image and runs containers without an administrator password. We tried everything below in a virtual machine on 13 December 2026, as an ordinary user, not on a real computer.
+
+**Podman.** `podman run`, `podman build`, published ports and downloads worked. Two things differ from Docker on other systems:
+
+- Add `:Z` to a shared folder, as in `-v ~/project:/app:Z`. Without it the container gets "Permission denied", because SELinux keeps containers out of your files.
+- A port below 1024 is refused for an ordinary user. Use 8080 instead of 80.
+
+**The `docker` command and Compose.** Neither is on the image, but both work with Podman underneath. Put Docker's [static client](https://download.docker.com/linux/static/stable/x86_64/) in `~/.local/bin` and the [Compose plugin](https://github.com/docker/compose/releases) in `~/.docker/cli-plugins/docker-compose`, make both executable, then:
+
+```
+systemctl --user enable --now podman.socket
+export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock
+docker compose up -d
+```
+
+We ran three services that found each other by name (client 29.10.2, Podman 5.8.11).
+
+**Kubernetes.** [kind](https://kind.sigs.k8s.io) runs a cluster inside Podman. Put `kind` and `kubectl` in `~/.local/bin`, then:
+
+```
+export KIND_EXPERIMENTAL_PROVIDER=podman
+systemd-run --user --scope -p Delegate=yes kind create cluster
+```
+
+One node became ready with 4 GB of memory, and a deployment, a service and `kubectl port-forward` worked. kind itself calls its Podman support experimental. We have not tried k3s, minikube or clusters with several nodes.
+
+**Docker's own engine** (`moby-engine`) is a system service, so it would have to be layered into the image (see below). Started temporarily, it ran containers and published ports. While it runs, the Privacy Dashboard reports that the firewall setting is not in place. That is correct: Docker adds its own firewall zone, and the setting means that only the ArkaOS zone is in use.
 
 ## Last resort: layering into the system image
 
