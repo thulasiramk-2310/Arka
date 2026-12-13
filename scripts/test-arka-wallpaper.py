@@ -145,6 +145,10 @@ with tempfile.TemporaryDirectory() as home:
         text = f.read()
     check("login-place writes the zone's coordinates", rc == 0 and "real lat: 22.53" in text and "real lon: 88.37" in text, text)
     check("login-place is readable by the login screen", os.stat(place).st_mode & 0o777 == 0o644, oct(os.stat(place).st_mode))
+    # The system service that runs it has no HOME.
+    os.remove(place)
+    r = subprocess.run(["env", "-i", "PATH=/usr/bin:/bin", "ARKA_TZ=Asia/Kolkata", "ARKA_ZONEINFO=" + ZONEINFO, SCRIPT, "login-place", place], capture_output=True, text=True)
+    check("login-place works without a home folder", r.returncode == 0 and os.path.exists(place), r.stderr)
     run(["login-place", place], dict(ARKA_TZ="UTC"), home)
     check("login-place removes the file when there is no place", not os.path.exists(place))
 
