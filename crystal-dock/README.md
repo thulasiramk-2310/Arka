@@ -45,3 +45,8 @@ Every setting stays changeable from the dock's right-click menu.
 
 A change made inside an existing `.desktop` file, without creating or
 renaming a file, is not noticed until the next reload.
+
+`arkaos-scopes.patch` starts each app in a systemd scope of its own. Started
+directly, an app stayed in the dock's control group: System Monitor added its
+memory to "ArkaOS Dock", and once the Light/Dark switch had restarted the dock
+as a service, the next switch closed every app opened from it.
