@@ -50,3 +50,14 @@ renaming a file, is not noticed until the next reload.
 directly, an app stayed in the dock's control group: System Monitor added its
 memory to "ArkaOS Dock", and once the Light/Dark switch had restarted the dock
 as a service, the next switch closed every app opened from it.
+
+`arkaos-windows.patch` changes a click on an app with two or more windows: KWin
+shows them all with their titles, minimized ones too, and a click picks one
+(Escape closes the view). Before, each click went to the next window, and the
+last one minimized them all. The mouse wheel and Ctrl+click still go through
+them one by one, and that is also what a click does when KWin's window view is
+turned off.
+
+The dock shows the windows of the current desktop only (`currentDesktopTasksOnly`),
+so a click on desktop 2 opens the app there instead of jumping to its window on
+desktop 1. Task Manager Settings in the right-click menu changes that.

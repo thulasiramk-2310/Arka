@@ -1,0 +1,100 @@
+Clicking an app with two or more windows shows them all, using KWin's window view, instead of
+going through them one click at a time and then minimizing them all.
+diff --git a/src/display/kde_window_manager.cc b/src/display/kde_window_manager.cc
+index b71a20d..8fece2b 100644
+--- a/src/display/kde_window_manager.cc
++++ b/src/display/kde_window_manager.cc
+@@ -225,6 +225,7 @@ bool KdeWindowManager::showingDesktop_;
+       org_kde_plasma_window_management_get_window_by_uuid(window_management_, uuid);
+   windows_[window] = std::make_unique<WindowInfo>();
+   windows_[window]->window = window;
++  windows_[window]->uuid = uuid;
+   static uint32_t mapping_order = 0;
+   windows_[window]->mapping_order = mapping_order++;
+   uuids_[std::string{uuid}] = window;
+diff --git a/src/display/window_system.h b/src/display/window_system.h
+index 3bc1cfe..f84a20e 100644
+--- a/src/display/window_system.h
++++ b/src/display/window_system.h
+@@ -56,6 +56,8 @@ struct VirtualDesktopInfo {
+ struct WindowInfo {
+   // Pointer to an implementation-specific windows struct.
+   void* window;
++  // KWin's own id of the window; empty on other compositors.
++  std::string uuid;
+   std::string appId;
+   std::string title;
+   std::string icon;
+diff --git a/src/view/program.cc b/src/view/program.cc
+index a1bc90a..34cb52a 100644
+--- a/src/view/program.cc
++++ b/src/view/program.cc
+@@ -18,8 +18,12 @@
+ 
+ #include "program.h"
+ 
++#include <algorithm>
+ #include <iostream>
+ 
++#include <QDBusConnection>
++#include <QDBusConnectionInterface>
++#include <QDBusMessage>
+ #include <QDir>
+ #include <QGuiApplication>
+ #include <QMessageBox>
+@@ -184,7 +188,11 @@ void Program::mousePressEvent(QMouseEvent* e) {
+           launch();
+           startBounceAnimation();
+         } else {
+-          cycleThroughTasks(!(mod & Qt::ControlModifier));
++          const bool backward = mod & Qt::ControlModifier;
++          // Several windows: show them instead of going through them one click at a time.
++          if (backward || tasks_.size() < 2 || !showAllTasks()) {
++            cycleThroughTasks(!backward);
++          }
+         }
+       }
+     }
+@@ -232,6 +240,27 @@ void Program::cycleThroughTasks(bool forward) {
+   }
+ }
+ 
++bool Program::showAllTasks() const {
++  static const QString kName = QStringLiteral("org.kde.KWin.Effect.WindowView1");
++  QStringList ids;
++  for (const auto* info : WindowSystem::windows()) {
++    const bool mine = std::any_of(tasks_.begin(), tasks_.end(), [info](const auto& task) {
++      return task.window == info->window;
++    });
++    if (mine && !info->uuid.empty()) {
++      ids.append(QString::fromStdString(info->uuid));
++    }
++  }
++  auto bus = QDBusConnection::sessionBus();
++  if (ids.size() < 2 || !bus.interface() || !bus.interface()->isServiceRegistered(kName)) {
++    return false;
++  }
++  auto message = QDBusMessage::createMethodCall(
++      kName, QStringLiteral("/org/kde/KWin/Effect/WindowView1"), kName, QStringLiteral("activate"));
++  message << ids;
++  return bus.send(message);
++}
++
+ QString Program::getLabel() const {
+   const unsigned taskCount = tasks_.size();
+   return (taskCount > 1) ?
+diff --git a/src/view/program.h b/src/view/program.h
+index 60acb09..0b87007 100644
+--- a/src/view/program.h
++++ b/src/view/program.h
+@@ -130,6 +130,10 @@ class Program : public QObject, public IconBasedDockItem {
+ 
+   void cycleThroughTasks(bool forward);
+ 
++  // Asks KWin to spread out this application's windows, so one can be seen and picked.
++  // False if it can't: another compositor, or the effect is turned off.
++  bool showAllTasks() const;
++
+   QString appId_;
+   QString appLabel_;
+   QString command_;
