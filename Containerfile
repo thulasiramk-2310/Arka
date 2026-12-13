@@ -217,6 +217,10 @@ COPY --from=vara-ui /out/hub /usr/share/vara/hub
 # Stage 3: bootc image
 FROM quay.io/fedora/fedora-bootc:${FEDORA_VERSION}
 
+# A newer kernel than this Fedora release has, when kernel/newer-kernel.txt names one.
+COPY kernel/newer-kernel.sh kernel/newer-kernel.txt /tmp/
+RUN bash /tmp/newer-kernel.sh /tmp/newer-kernel.txt && rm /tmp/newer-kernel.sh /tmp/newer-kernel.txt
+
 RUN mkdir -p /etc/NetworkManager/conf.d && \
     printf '[device]\nwifi.scan-rand-mac-address=yes\n\n[connection]\nwifi.cloned-mac-address=stable-ssid\nethernet.cloned-mac-address=random\n' \
       > /etc/NetworkManager/conf.d/00-arkaos-mac-random.conf
@@ -524,18 +528,6 @@ COPY grub-theme-arkaos/arka-grub-theme.service /usr/lib/systemd/system/arka-grub
 # Keep kernel and udev chatter off the boot screen.
 RUN systemctl enable arka-grub-theme.service && \
     printf 'kargs = ["loglevel=3", "rd.udev.log_level=3"]\n' > /usr/lib/bootc/kargs.d/11-arkaos-quiet.toml
-
-# Build the UKI only after the final initramfs and OS identity are ready.
-# Build UKI from the final installed kernel+initramfs — no embedded cmdline
-RUN set -e; \
-    KVER=$(ls /usr/lib/modules | head -1); \
-    ukify build \
-      --linux  /usr/lib/modules/${KVER}/vmlinuz \
-      --initrd /usr/lib/modules/${KVER}/initramfs.img \
-      --stub   /usr/lib/systemd/boot/efi/linuxx64.efi.stub \
-      --os-release /etc/os-release \
-      --output /usr/lib/modules/${KVER}/${KVER}.efi; \
-    echo "UKI built: $(ls -lh /usr/lib/modules/${KVER}/${KVER}.efi)"
 
 # Fedora 44's KDE enables its own first-run wizard (plasma-setup) on top of
 # ArkaOS's OOBE, so new users were asked to set up the machine twice. Mask it:

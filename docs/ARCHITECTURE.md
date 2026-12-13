@@ -124,7 +124,7 @@ A token change happens in the spec first, then both implementation layers.
 ## Boot chain
 
 GRUB (bootupd; systemd-boot blocked upstream, see PHASE3-FINDINGS.md) →
-UKI-capable kernel + initramfs with Plymouth (arkaos theme, rhgb quiet) →
+kernel + initramfs with Plymouth (arkaos theme, rhgb quiet) →
 composefs root pivot → systemd → sddm.service (arkaos QML theme) →
 Plasma Wayland session → arkad already active (system service since early boot).
 
