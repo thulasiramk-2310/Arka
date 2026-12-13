@@ -430,8 +430,10 @@ RUN mkdir -p /usr/share/icons/hicolor/scalable/apps && \
 # ffmpegthumbs for file previews. Only the plymouth script engine is missing.
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y --setopt=retries=25 plymouth-plugin-script
 
-# ArkaCursor: white pointer with green outline, generated at build; every
-# other shape inherits from breeze_cursors. ArkaSound: soft sine-based event
+# ArkaCursor: white pointer with green outline and a white text cursor with a dark
+# one, generated at build; every other shape (the hand over links, ...) inherits from
+# Breeze_Light, white with a dark outline: the dark Breeze hand got lost on a dark
+# desktop. ArkaSound: soft sine-based event
 # sounds. Both need ImageMagick/xcursorgen/sox once. (The boot splash is drawn in plymouth-builder.)
 COPY --from=plymouth-builder /out/ /usr/share/plymouth/themes/arkaos/
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q ImageMagick xcursorgen sox liberation-sans-fonts && \
@@ -446,9 +448,11 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     done && \
     printf '24 3 2 ptr_24.png\n32 4 3 ptr_32.png\n48 6 4 ptr_48.png\n' > ptr.cfg && \
     xcursorgen ptr.cfg /usr/share/icons/ArkaCursor/cursors/left_ptr && \
-    magick -size 96x96 xc:none \
-      -stroke "#f5f7fa" -strokewidth 6 -fill none \
-      -draw "line 48,14 48,82 line 36,14 60,14 line 36,82 60,82" ibeam96.png && \
+    magick -size 96x96 xc:none -fill none \
+      -stroke "#14181d" -strokewidth 15 \
+      -draw "stroke-linecap square line 48,14 48,82 line 36,14 60,14 line 36,82 60,82" \
+      -stroke "#f5f7fa" -strokewidth 7 \
+      -draw "stroke-linecap square line 48,14 48,82 line 36,14 60,14 line 36,82 60,82" ibeam96.png && \
     for s in 24 32 48; do \
       magick ibeam96.png -resize ${s}x${s} ibeam_${s}.png; \
     done && \
@@ -457,7 +461,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     cd /usr/share/icons/ArkaCursor/cursors && \
     for a in default arrow top_left_arrow left_arrow; do ln -sf left_ptr $a; done && \
     for a in xterm ibeam; do ln -sf text $a; done && \
-    printf '[Icon Theme]\nName=ArkaCursor\nComment=ArkaOS cursor theme\nInherits=breeze_cursors\n' \
+    printf '[Icon Theme]\nName=ArkaCursor\nComment=ArkaOS cursor theme\nInherits=Breeze_Light,breeze_cursors\n' \
       > /usr/share/icons/ArkaCursor/index.theme && \
     # -- sounds ---------------------------------------------------------------
     mkdir -p /usr/share/sounds/Arka/stereo && cd /usr/share/sounds/Arka/stereo && \
