@@ -42,6 +42,7 @@ const CSS: &str = "
 .al-card label { color: @card_fg_color; }
 .al-card label.dim-label { color: alpha(@card_fg_color, 0.68); opacity: 1; }
 .al-grid > flowboxchild { padding: 0; }
+.al-text > flowboxchild:hover, .al-text > flowboxchild:active { background: none; }
 .al-link { padding-left: 0; padding-right: 0; }
 .al-name { font-weight: 600; font-size: 15px; }
 .al-dev { font-size: 13px; }
@@ -856,6 +857,7 @@ fn app_page(st: &S, a: &App) {
     body.append(&facts);
 
     let cols = grid(2);
+    cols.add_css_class("al-text");
     cols.set_column_spacing(48);
     cols.set_margin_top(18);
     let reach = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -896,6 +898,12 @@ fn app_page(st: &S, a: &App) {
         about.append(&link);
     }
     cols.insert(&about, -1);
+    // Two columns of text, not two things to press: the keyboard goes past them.
+    for n in 0..2 {
+        if let Some(c) = cols.child_at_index(n) {
+            c.set_focusable(false);
+        }
+    }
     body.append(&cols);
 
     let clamp = adw::Clamp::builder().maximum_size(1280).tightening_threshold(1000).child(&body).build();
@@ -980,6 +988,7 @@ fn clear(b: &gtk4::Box) {
 impl JobPage {
     fn new(actions: &gtk4::Box, note: &gtk4::Label) -> Self {
         let text = label("Installing…", &["numeric"]);
+        text.set_focusable(true);
         text.set_wrap(false);
         text.set_xalign(1.0);
         let bar = gtk4::ProgressBar::new();
@@ -1021,6 +1030,11 @@ fn fill_actions(st: &S, a: &App, actions: &gtk4::Box, note: &gtk4::Label) {
             b.connect_clicked(move |_| {
                 st.jobs.borrow_mut().insert(a.id.clone(), Job::default());
                 fill_actions(&st, &a, &actions, &note);
+                // The button is gone. Without this the focus went to the next thing on the page, and the
+                // page scrolled down to it, away from the progress.
+                if let Some(progress) = actions.first_child() {
+                    progress.grab_focus();
+                }
                 let (st, a) = (st.clone(), a.clone());
                 glib::spawn_future_local(async move {
                     let (ok, out, err) = run_lines(&["arka", "install", &a.id, "--yes", "--any", "--progress"], |l| {

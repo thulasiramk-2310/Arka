@@ -102,7 +102,8 @@ def parse_permissions(text):
         mode = mode or "rw"
         if path in FILES:
             what = FILES[path]
-            verb = "Read" if mode == "ro" else "Read and change"
+            # An app runs as you, and only an administrator can change the system's own files.
+            verb = "Read" if mode == "ro" or path.startswith("host-") else "Read and change"
             (wide if path in WIDE_FILES else narrow).append(f"{verb} {what}")
         elif path.startswith(("~", "/")):
             verb = "Read" if mode == "ro" else "Read and change"
