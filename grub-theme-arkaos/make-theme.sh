@@ -23,7 +23,7 @@ cp "$HERE/theme.txt" "$OUT/theme.txt"
 # coloured fringes (seen in the QEMU preview).
 # The logo, the splash's own artwork, at the size it is drawn (GRUB does not scale images well).
 magick "$HERE/logo-src.png" -background none -filter Lanczos -resize 112x112 \
-  -gravity center -extent 112x112 "PNG32:$OUT/logo.png"
+  -gravity center -extent 112x112 -define png:exclude-chunks=date,time "PNG32:$OUT/logo.png"
 
 # The selected entry: a soft rounded pill cut into nine pieces. GRUB stretches the edges and the
 # centre and draws the edge pieces outside the entry. The left and right pieces are 16 px wide, so

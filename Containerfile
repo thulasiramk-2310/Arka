@@ -828,5 +828,11 @@ RUN chmod 755 /usr/bin/arkad /usr/bin/arka-pulsed /usr/bin/arka-oobe \
       /usr/bin/arka-hotkeys /usr/bin/arka-capsule /usr/bin/arka-perms \
       /usr/bin/arka-settings-gtk /usr/bin/arka-welcome /usr/bin/arka-sound \
       /usr/bin/arka-bluetooth /usr/bin/arka-privacy-tray /usr/bin/arka-privacy-dots \
-      /usr/libexec/arka-install /usr/bin/arka-install-ui && \
+      /usr/libexec/arka-install /usr/bin/arka-install-ui
+
+# Keep updates small: leave out the package manager's logs, which differ on every build, and give the
+# files that no Fedora package owns a piece of their own (the script says why). Must stay last.
+RUN --mount=type=bind,source=scripts/mark-own-files.py,target=/tmp/mark-own-files.py \
+    rm -f /var/log/dnf5.log* && \
+    python3 -I /tmp/mark-own-files.py && \
     bootc container lint
