@@ -6,6 +6,7 @@
 #   arka-wallpaper coords                    print "LAT LON" for the time zone
 #   arka-wallpaper location                  fill the dynamic wallpaper's coordinates
 #   arka-wallpaper apply [--force] green|blue light|dark
+#   arka-wallpaper login-place FILE          write the time zone's place for the login screen
 #   arka-wallpaper --print-js ...            print the Plasma script, send nothing
 #
 # Privacy: the dynamic wallpaper needs a place on Earth to work out sunrise and
@@ -32,7 +33,7 @@ if [ "${1:-}" = "--print-js" ]; then DRY=1; shift; fi
 [ "$DRY" = 1 ] || DRY=0
 
 usage() {
-    echo "usage: arka-wallpaper coords | location | apply [--force] green|blue light|dark" >&2
+    echo "usage: arka-wallpaper coords | location | login-place FILE | apply [--force] green|blue light|dark" >&2
     exit 2
 }
 
@@ -188,6 +189,19 @@ cmd_location() {
     exit 0
 }
 
+# A one-object QML file, because that is what the login screen can read. Both values are
+# checked numbers (see coords). With no known place the file is removed: an old one would be wrong.
+cmd_login_place() {
+    local c
+    umask 022
+    if c=$(coords); then
+        printf 'import QtQml\nQtObject {\n    readonly property real lat: %s\n    readonly property real lon: %s\n}\n' \
+            "${c% *}" "${c#* }" > "$1.new" && mv -f -- "$1.new" "$1"
+    else
+        rm -f -- "$1"
+    fi
+}
+
 cmd_apply() {
     local force=0 accent look custom png js c lat="" lon="" slat slon sent=0
     if [ "${1:-}" = "--force" ]; then force=1; shift; fi
@@ -241,6 +255,7 @@ cmd_apply() {
 case "${1:-}" in
     coords) [ $# -eq 1 ] || usage; coords || exit 1 ;;
     location) [ $# -eq 1 ] || usage; cmd_location ;;
+    login-place) [ $# -eq 2 ] || usage; cmd_login_place "$2" ;;
     apply) shift; cmd_apply "$@" ;;
     *) usage ;;
 esac

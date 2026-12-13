@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Shapes
 import QtQuick.Effects
+import "Sun.js" as Sun
 
 // ArkaOS login screen (SDDM, Theme-API 2.0).
 //
@@ -34,7 +35,25 @@ Rectangle {
     }
     // theme.conf "look" = dark (default) or light. arkaos-oobe-apply selects
     // the arkaos-light copy of this theme when the user picks Light in setup.
-    readonly property bool light: config.look ? String(config.look).trim() === "light" : false
+    // The evening and night pictures are dark, so over them the light look uses light text too.
+    readonly property bool light: (config.look ? String(config.look).trim() === "light" : false)
+                                  && !(peaks && (mood === "Evening" || mood === "Night"))
+
+    // --- the Peaks picture for the time of day, as on the desktop ----------------
+    // theme.conf "peaks" is the start of the four pictures' paths; without it, or with a picture of
+    // the administrator's own in "background" (System Settings > Login Screen), "background" is used.
+    // The place is the time zone's city, written by arka-login-place.service; without it
+    // the hour decides.
+    readonly property string peaksPath: config.peaks && String(config.background).indexOf("/usr/share/arka/wallpapers/default") === 0
+                                      ? String(config.peaks).trim() : ""
+    readonly property bool peaks: peaksPath.length > 0 && !peaksMissing
+    property bool peaksMissing: false
+    property string mood: "Night"
+    function setMood() {
+        mood = Sun.mood(new Date(), place.status === Loader.Ready ? place.item : null)
+    }
+    Loader { id: place; source: root.peaksPath ? "file:///run/arka-login/Place.qml" : ""; onStatusChanged: root.setMood() }
+    Timer { interval: 60000; repeat: true; running: root.peaksPath.length > 0; triggeredOnStart: true; onTriggered: root.setMood() }
 
     // Shift toward white (dark look) or black (light look), keeping the hue,
     // until the colour reads at 3:1 on the UI behind it.
@@ -167,7 +186,11 @@ Rectangle {
     Image {
         id: bgImage
         anchors.fill: parent
-        source: config.background ? config.background : ""
+        source: root.peaks ? "file://" + root.peaksPath + root.mood + "/contents/images/3840x2160.jpg"
+                           : config.background ? config.background : ""
+        // bgImage.status, not status: that name is also the id of the message under the password field.
+        // callLater, because the failure can come while "source" is still being worked out.
+        onStatusChanged: if (bgImage.status === Image.Error && root.peaks) Qt.callLater(function() { root.peaksMissing = true })
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
     }

@@ -132,6 +132,22 @@ with tempfile.TemporaryDirectory() as home:
     rc, js, _ = run(["--print-js", "apply", "blue", "dark"], home=home)
     check("default wallpaper in file: apply proceeds", rc == 0 and "default-dark-blue.png" in js, js)
 
+    # Peaks picked by hand in Settings: recorded as "peaks", kept when the look or accent changes.
+    with open(os.path.join(home, ".config/arkaos/wallpaper"), "w") as f:
+        f.write("peaks")
+    rc, js, _ = run(["--print-js", "apply", "blue", "dark"], home=home)
+    check("peaks picked by hand: apply prints nothing", rc == 0 and js == "", repr(js))
+
+    # The place for the login screen: a QML object with two numbers, and no file without a place.
+    place = os.path.join(home, "Place.qml")
+    rc, _, _ = run(["login-place", place], dict(ARKA_TZ="Asia/Kolkata"), home)
+    with open(place) as f:
+        text = f.read()
+    check("login-place writes the zone's coordinates", rc == 0 and "real lat: 22.53" in text and "real lon: 88.37" in text, text)
+    check("login-place is readable by the login screen", os.stat(place).st_mode & 0o777 == 0o644, oct(os.stat(place).st_mode))
+    run(["login-place", place], dict(ARKA_TZ="UTC"), home)
+    check("login-place removes the file when there is no place", not os.path.exists(place))
+
     rc, js, _ = run(["--print-js", "location"], dict(ARKA_TZ="Asia/Kolkata"), home)
     check("location js has AutoDetect skip", "String(d.readConfig('AutoDetectLocation'))==='true'" in js, js)
     check("location js has 0.005 comparison", "<0.005" in js and "ManualLatitude',22.53" in js, js)

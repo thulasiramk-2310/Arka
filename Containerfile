@@ -113,6 +113,8 @@ COPY arka-hide-system-image /usr/libexec/arka-hide-system-image
 COPY systemd/arka-hide-system-image.service /usr/lib/systemd/system/arka-hide-system-image.service
 COPY arka-dns-after-clock /usr/libexec/arka-dns-after-clock
 COPY systemd/arka-dns-after-clock.service /usr/lib/systemd/system/arka-dns-after-clock.service
+# Writes the time zone's place for the login screen, whose picture follows the sun like the desktop.
+COPY systemd/arka-login-place.service /usr/lib/systemd/system/arka-login-place.service
 COPY tmpfiles/arkaos-arkasetup.conf /usr/lib/tmpfiles.d/arkaos-arkasetup.conf
 COPY systemd/greenboot-healthcheck.service.d/10-arkaos-stale-trigger.conf /usr/lib/systemd/system/greenboot-healthcheck.service.d/10-arkaos-stale-trigger.conf
 COPY systemd/greenboot-set-rollback-trigger.service.d/10-arkaos-stop-at-shutdown.conf /usr/lib/systemd/system/greenboot-set-rollback-trigger.service.d/10-arkaos-stop-at-shutdown.conf
@@ -771,7 +773,7 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=arkaos/' /etc/firewalld/firewalld.conf
       base=${t%%:*}; look=${t##*:}; blue=$base-blue; \
       if [ $base = arkaos-light ]; then blue=arkaos-light-blue; fi; \
       cp -a /usr/share/sddm/themes/$base /usr/share/sddm/themes/$blue && \
-      sed -i -e 's/^accent=.*/accent=#4f86ff/' \
+      sed -i -e 's/^accent=.*/accent=#4f86ff/' -e '/^peaks=/d' \
              -e "s|^background=.*|background=/usr/share/arka/wallpapers/default-$look-blue.png|" \
              /usr/share/sddm/themes/$blue/theme.conf && \
       grep -q '^accent=#4f86ff' /usr/share/sddm/themes/$blue/theme.conf && \
@@ -790,7 +792,7 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=arkaos/' /etc/firewalld/firewalld.conf
     printf '\n# ArkaOS: also ask these time servers by address. With a dead clock battery the date\n# starts wrong, DNS then rejects every answer, and a time service that needs DNS\n# can never fix the date. Cloudflare and Google answer on fixed addresses.\nserver 162.159.200.1 iburst\nserver 162.159.200.123 iburst\nserver 216.239.35.0 iburst\nserver 216.239.35.4 iburst\n' >> /etc/chrony.conf && \
     mkdir -p /usr/share/arkaos/arkasetup && \
     cp -a /var/home/arkasetup/.bash_profile /var/home/arkasetup/.hushlogin /usr/share/arkaos/arkasetup/ && \
-    systemctl enable arkad.service arka-pulsed.service arka-rtc-mode.service arka-hide-system-image.service arka-dns-after-clock.service
+    systemctl enable arkad.service arka-pulsed.service arka-rtc-mode.service arka-hide-system-image.service arka-dns-after-clock.service arka-login-place.service
 
 # Keep tools for developers and theme authors out of the launcher, search and
 # "Open with". They stay installed and run from a terminal.
