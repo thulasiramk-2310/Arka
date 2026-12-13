@@ -1,5 +1,6 @@
 Clicking an app with two or more windows shows them all, using KWin's window view, instead of
-going through them one click at a time and then minimizing them all.
+going through them one click at a time and then minimizing them all. When the icons change while
+the pointer rests on the dock, the whole dock is laid out again, so the row starts in the right place.
 diff --git a/src/display/kde_window_manager.cc b/src/display/kde_window_manager.cc
 index b71a20d..8fece2b 100644
 --- a/src/display/kde_window_manager.cc
@@ -98,3 +99,67 @@ index 60acb09..0b87007 100644
    QString appId_;
    QString appLabel_;
    QString command_;
+diff --git a/src/view/dock_panel.cc b/src/view/dock_panel.cc
+--- a/src/view/dock_panel.cc
++++ b/src/view/dock_panel.cc
+@@ -1845,53 +1845,14 @@
+     }
+   }
+ 
+-  int last_update_index = 0;
+-  for (int i = itemsToKeep; i < itemCount(); ++i) {
+-    int delta;
+-    if (isHorizontal()) {
+-      delta = std::abs(items_[i]->minCenter_ - mouseX_);
+-    } else {  // Vertical
+-      delta = std::abs(items_[i]->minCenter_ - mouseY_);
+-    }
+-    if (delta < parabolicMaxX_) {
+-      last_update_index = i;
+-    }
+-    items_[i]->size_ = parabolic(delta);
+-    if (isHorizontal()) {
+-      items_[i]->top_ = isTop() ? itemSpacing_
+-                                : itemSpacing_ + tooltipSize_ + maxSize_ - items_[i]->getHeight();
+-      if (isFloating()) { items_[i]->top_ += floatingMargin_; }
+-    } else {  // Vertical
+-      items_[i]->left_ = isLeft() ? itemSpacing_
+-                                  : itemSpacing_ + tooltipSize_ + maxSize_ - items_[i]->getWidth();
+-      if (isFloating()) { items_[i]->left_ += floatingMargin_; }
+-    }
+-    if (i > 0) {
+-      if (isHorizontal()) {
+-        items_[i]->left_ = items_[i - 1]->left_ + items_[i - 1]->getWidth()
+-            + itemSpacing_;
+-      } else {  // Vertical
+-        items_[i]->top_ = items_[i - 1]->top_ + items_[i - 1]->getHeight()
+-            + itemSpacing_;
+-      }
+-    }
++  // The items can be new, with no place yet, so lay the whole dock out again around the
++  // pointer. Placing only the items after the application menu and the pager left the first
++  // one wherever it was when the dock has neither.
++  if (itemCount() > 0) {
++    const bool isHidden = isHidden_;
++    updateLayout(mouseX_, mouseY_);
++    isHidden_ = isHidden;
+   }
+-
+-  for (int i = itemCount() - 1;
+-       i >= std::max(itemsToKeep, last_update_index + 1); --i) {
+-    if (isHorizontal()) {
+-      items_[i]->left_ = (i == itemCount() - 1)
+-          ? isBottom() && is3D() ? maxWidth_ - itemSpacing_ - items_[i]->getMinWidth() - margin3D_
+-                                 : maxWidth_ - itemSpacing_ - items_[i]->getMinWidth()
+-          : items_[i + 1]->left_ - items_[i]->getMinWidth() - itemSpacing_;
+-    } else {  // Vertical
+-      items_[i]->top_ = (i == itemCount() - 1)
+-          ? maxHeight_ - itemSpacing_ - items_[i]->getMinHeight()
+-          : items_[i + 1]->top_ - items_[i]->getMinHeight() - itemSpacing_;
+-    }
+-  }
+-
+-  setMask();
+ }
+ 
+ void DockPanel::setStrut(int width) {

@@ -61,3 +61,8 @@ turned off.
 The dock shows the windows of the current desktop only (`currentDesktopTasksOnly`),
 so a click on desktop 2 opens the app there instead of jumping to its window on
 desktop 1. Task Manager Settings in the right-click menu changes that.
+
+It also fixes how the dock is drawn when its icons change under a resting pointer
+(a desktop switch with the keyboard, for example): the row started in the wrong
+place until the pointer moved, because the first icon never got a position in a
+dock without an application menu or pager.
