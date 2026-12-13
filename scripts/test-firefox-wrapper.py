@@ -35,6 +35,10 @@ def PROFILE_REL(home):
     return home / '.local' / 'share' / 'arka-firefox'
 
 
+def CACHE_REL(home):
+    return home / '.cache' / 'arka-firefox'
+
+
 def real_bwrap_works():
     """The tests that run the real bubblewrap need user namespaces and the system folders the wrapper binds."""
     try:
@@ -70,6 +74,10 @@ if 'xdg-dbus-proxy' in ' '.join(args) and os.environ.get('FAKE_PROXY_FAILS'):
 print(json.dumps(args))
 """)
         fake.chmod(0o755)
+        # Stands in for the desktop's answer about light or dark.
+        busctl = self.bin / 'busctl'
+        busctl.write_text('#!/bin/sh\n[ -n "$FAKE_SCHEME" ] || exit 1\necho "v u $FAKE_SCHEME"\n')
+        busctl.chmod(0o755)
         self.wrapper = Path(os.environ.get('ARKA_BROWSER_WRAPPER_SOURCE',
             Path(__file__).resolve().parents[1] / 'arkaos-firefox'))
         self.env = dict(os.environ, HOME=str(self.home), WAYLAND_DISPLAY='wayland-0',
@@ -137,7 +145,9 @@ print(json.dumps(args))
         args = json.loads(self.run_wrapper().stdout)
         profile = PROFILE_REL(self.home)
         self.assertIn((str(profile), str(self.home / '.config' / 'mozilla')), self.binds(args))
+        self.assertIn((str(CACHE_REL(self.home)), str(self.home / '.cache' / 'mozilla')), self.binds(args))
         self.assertEqual(stat.S_IMODE(profile.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(CACHE_REL(self.home).stat().st_mode), 0o700)
         self.assertNotIn('--no-remote', args)
         forget = json.loads(self.run_wrapper('--forget', 'https://example.invalid/').stdout)
         self.assertEqual(self.binds(forget), [(str(self.home / 'Downloads'),) * 2])
@@ -161,6 +171,44 @@ print(json.dumps(args))
             self.assertIn('symlink', result.stderr)
             self.assertEqual(result.stdout, '')
             link.unlink()
+
+    def test_a_cache_folder_that_is_a_symlink_is_refused(self):
+        (self.home / '.cache').mkdir()
+        CACHE_REL(self.home).symlink_to(self.home, target_is_directory=True)
+        result = self.run_wrapper()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('symlink', result.stderr)
+        self.assertEqual(result.stdout, '')
+
+    def look(self, scheme=None, saved=None):
+        self.env['FAKE_SCHEME'] = scheme or ''
+        if saved:
+            (self.home / '.config').mkdir(exist_ok=True)
+            (self.home / '.config' / 'arka-look').write_text(saved + '\n')
+        args = json.loads(self.run_wrapper().stdout)
+        return args[args.index('GTK_THEME') + 1] if 'GTK_THEME' in args else None
+
+    def test_dark_follows_the_desktop_and_then_the_saved_look(self):
+        self.assertIsNone(self.look())
+        self.assertEqual(self.look('1'), 'Adwaita:dark')
+        self.assertIsNone(self.look('2'))
+        self.assertEqual(self.look(saved='dark'), 'Adwaita:dark')
+        self.assertIsNone(self.look('2', saved='dark'), "the desktop's answer wins")
+        self.assertIsNone(self.look(saved='light'))
+
+    def test_the_only_devices_are_one_render_node_and_the_unopenable_display_node(self):
+        args = json.loads(self.run_wrapper().stdout)
+        devices = self.pairs(args, '--dev-bind')
+        self.assertLessEqual(len(devices), 1)
+        for src, dst in devices:
+            self.assertEqual(src, dst)
+            self.assertRegex(src, r'^/dev/dri/renderD\d+$')
+        for src, dst in self.pairs(args, '--ro-bind-try'):
+            self.assertFalse(src.startswith('/dev/') and not re.match(r'/dev/dri/card\d+$', src), src)
+            if src.startswith('/sys/'):
+                self.assertIn(os.path.basename(src), ['uevent', 'vendor', 'device', 'subsystem_vendor',
+                                                      'subsystem_device', 'revision', 'class'])
+        self.assertNotIn('/sys', [src for flag in ['--bind', '--ro-bind'] for src, _ in self.pairs(args, flag)])
 
     def test_a_parent_folder_that_points_outside_the_home_is_refused(self):
         outside = self.root / 'outside'
@@ -195,7 +243,8 @@ print(json.dumps(args))
         url = 'https://example.invalid/;touch /tmp/never-run'
         args = json.loads(self.run_wrapper(url).stdout)
         self.assertEqual(args[-1], url)
-        self.assertEqual(self.binds(args), [(str(self.home / 'Downloads'),) * 2, (str(PROFILE_REL(self.home)), str(self.home / '.config' / 'mozilla'))])
+        self.assertEqual(self.binds(args), [(str(self.home / 'Downloads'),) * 2, (str(PROFILE_REL(self.home)), str(self.home / '.config' / 'mozilla')),
+                                            (str(CACHE_REL(self.home)), str(self.home / '.cache' / 'mozilla'))])
 
     def test_host_buses_are_never_bound_and_the_namespaces_stay(self):
         runtime = f'/run/user/{os.getuid()}'
@@ -211,7 +260,7 @@ print(json.dumps(args))
         self.assertEqual(sorted(a for a in args if a.startswith('--unshare') or a == '--share-net'),
                          ['--unshare-ipc', '--unshare-pid', '--unshare-uts'])
         self.assertIn('--die-with-parent', args)
-        etc = sorted(dst for _, dst in self.pairs(args, '--ro-bind-try'))
+        etc = sorted(dst for _, dst in self.pairs(args, '--ro-bind-try') if not dst.startswith(('/sys/', '/dev/dri/')))
         self.assertEqual(etc, sorted('/etc/' + n for n in [
             'resolv.conf', 'hosts', 'nsswitch.conf', 'ssl', 'pki', 'fonts', 'localtime',
             'ld.so.cache', 'ld.so.conf.d', 'alternatives']))
@@ -290,6 +339,12 @@ print(json.dumps(args))
         self.assertEqual(policies['Preferences']['widget.use-xdg-desktop-portal.file-picker'],
                          {'Value': 1, 'Status': 'default'})
 
+    def test_fedora_start_page_tile_and_bookmarks_are_off_and_can_be_changed(self):
+        policies = json.loads((REPO / 'firefox-policies.json').read_text())['policies']
+        self.assertIs(policies['NoDefaultBookmarks'], True)
+        self.assertEqual(policies['Preferences']['browser.startup.homepage'], {'Value': 'about:home', 'Status': 'default'})
+        self.assertEqual(policies['Preferences']['browser.newtabpage.pinned'], {'Value': '[]', 'Status': 'default'})
+
 
 @unittest.skipUnless(real_bwrap_works(), 'bubblewrap cannot run here')
 class RealSandboxTests(unittest.TestCase):
@@ -328,7 +383,14 @@ class RealSandboxTests(unittest.TestCase):
     def test_the_rest_of_the_home_stays_hidden(self):
         result = self.sandbox('cat ~/secret.txt; ls -A ~')
         self.assertNotIn('synthetic-secret', result.stdout)
-        self.assertEqual(sorted(result.stdout.split()), ['.config', 'Downloads'])
+        self.assertEqual(sorted(result.stdout.split()), ['.cache', '.config', 'Downloads'])
+        cache = self.sandbox('ls -A ~/.cache')
+        self.assertEqual(cache.stdout.split(), ['mozilla'])
+
+    def test_the_display_node_cannot_be_opened(self):
+        result = self.sandbox('for n in /dev/dri/card*; do [ -e "$n" ] || continue; (exec 3<"$n") 2>/dev/null && echo "opened $n"; done; true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '')
 
     def test_forget_keeps_nothing_even_in_the_cache(self):
         result = self.sandbox('mkdir -p ~/.config/mozilla ~/.cache/mozilla; echo x > ~/.config/mozilla/places.sqlite; mkdir -p ~/.cache/mozilla; echo x > ~/.cache/mozilla/c; cat ~/.config/mozilla/places.sqlite', '--forget')

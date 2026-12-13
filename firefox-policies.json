@@ -14,7 +14,16 @@
       "widget.use-xdg-desktop-portal.file-picker": {
         "Value": 1,
         "Status": "default"
+      },
+      "browser.startup.homepage": {
+        "Value": "about:home",
+        "Status": "default"
+      },
+      "browser.newtabpage.pinned": {
+        "Value": "[]",
+        "Status": "default"
       }
-    }
+    },
+    "NoDefaultBookmarks": true
   }
 }
