@@ -150,6 +150,11 @@ def find(query, catalog):
     return None
 
 
+def quiet():
+    """Flatpak shows how far it is only without --noninteractive. -y still answers its questions."""
+    return [] if sys.stdout.isatty() else ["--noninteractive"]
+
+
 def flatpak(*args, capture=False):
     cmd = ["flatpak", *args]
     try:
@@ -215,7 +220,7 @@ def cmd_install(args):
         code = install_with_progress(app["id"])
         if code is not None:
             sys.exit(code)
-    sys.exit(flatpak("install", "--user", "-y", "--noninteractive", REMOTE, app["id"])[0])
+    sys.exit(flatpak("install", "--user", "-y", *quiet(), REMOTE, app["id"])[0])
 
 
 class Progress:
