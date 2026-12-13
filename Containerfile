@@ -107,6 +107,11 @@ COPY crystal-dock/arka-dock-start /usr/libexec/arka-dock-start
 COPY kwin-scripts/arka-showdesktop /usr/share/kwin/scripts/arka-showdesktop
 COPY kwin-scripts/arka-showdesktop-keys /usr/libexec/arka-showdesktop-keys
 COPY autostart/arka-showdesktop-keys.desktop /etc/xdg/autostart/arka-showdesktop-keys.desktop
+# A browser whose graphics process is stuck freezes with all its tabs, and KDE only offers to end the whole
+# browser. Restart just the graphics process instead.
+COPY kwin-scripts/arka-unstick-helper /usr/libexec/arka-unstick
+COPY kwin-scripts/arka-unstick@.service /usr/lib/systemd/user/arka-unstick@.service
+COPY kwin-scripts/arka-unstick /usr/share/kwin/scripts/arka-unstick
 COPY autostart/arka-display-scale /usr/libexec/arka-display-scale
 COPY autostart/arka-display-scale.desktop /etc/xdg/autostart/arka-display-scale.desktop
 COPY crystal-dock/panel_1.conf /etc/skel/.config/crystal-dock/KDE/panel_1.conf

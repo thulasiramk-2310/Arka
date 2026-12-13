@@ -1,0 +1,7 @@
+[Unit]
+Description=Free a browser that stopped answering (process %i)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/arka-unstick %i
+TimeoutStartSec=20
