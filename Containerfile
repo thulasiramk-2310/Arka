@@ -43,12 +43,16 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked sh /build/build-
 # Stage 2c: the format wheel (convert/wheel), a small Qt Quick program that
 # waits in the session and shows a ring of formats at the cursor.
 FROM docker.io/fedora:${FEDORA_VERSION} AS wheel-builder
-RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel layer-shell-qt-devel
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel layer-shell-qt-devel \
+    wayland-devel wayland-protocols-devel plasma-wayland-protocols
 COPY convert/wheel/ /build/
 RUN cmake -S /build -B /build/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build/out -j"$(nproc)"
 # The edit window (convert/edit): crop, black out, annotate, background, trim, split, bleep.
 COPY convert/edit/ /build-edit/
 RUN cmake -S /build-edit -B /build-edit/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build-edit/out -j"$(nproc)"
+# Pastes what was picked in the clipboard history, Meta + V (clipboard/).
+COPY clipboard/arka-paste.c clipboard/build.sh clipboard/patch-popup.sh /build-paste/
+RUN sh /build-paste/build.sh /build-paste/arka-paste
 
 # Stage 2d: VARA, version control (github.com/thulasiramk-2310/vara), built from its v0.4.5 release, with
 # the web interface of its Hub. The checkout must be exactly the release commit, so a moved tag fails the
@@ -154,6 +158,7 @@ COPY convert/arka-edit-video.desktop /usr/share/kio/servicemenus/arka-edit-video
 COPY convert/arka-edit-media-join.desktop /usr/share/kio/servicemenus/arka-edit-media-join.desktop
 COPY convert/org.arkaos.edit.desktop /usr/share/applications/org.arkaos.edit.desktop
 COPY convert/org.arkaos.wheel.desktop /usr/share/applications/org.arkaos.wheel.desktop
+COPY clipboard/org.arka.paste.desktop /usr/share/applications/org.arka.paste.desktop
 COPY convert/arka-wheel-autostart.desktop /etc/xdg/autostart/arka-wheel.desktop
 COPY systemd/vara-hub.service /usr/lib/systemd/user/vara-hub.service
 COPY plasma-style/panel /usr/share/plasma/desktoptheme/arkaos-dark
@@ -200,6 +205,7 @@ COPY --from=shell-builder /build/target/release/arka-install-ui /usr/bin/arka-in
 COPY --from=shell-builder /build/target/release/arka-privacy-dots /usr/bin/arka-privacy-dots
 COPY --from=wheel-builder /build/out/arka-wheel /usr/bin/arka-wheel
 COPY --from=wheel-builder /build-edit/out/arka-edit /usr/bin/arka-edit
+COPY --from=wheel-builder /build-paste/arka-paste /usr/libexec/arka-paste
 COPY --from=vara-builder /out/vara /usr/bin/vara
 COPY --from=vara-ui /out/hub /usr/share/vara/hub
 
@@ -735,6 +741,8 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
 # A late layer: the big package layers above stay cached.
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked --mount=type=bind,from=dock-builder,source=/build/out,target=/tmp/dock \
     dnf install --setopt=keepcache=True -y -q gtk4-layer-shell /tmp/dock/crystal-dock-*.rpm
+# Picking an item in the clipboard history (Meta + V) pastes it, as on Windows.
+RUN --mount=type=bind,from=wheel-builder,source=/build-paste,target=/tmp/paste sh /tmp/paste/patch-popup.sh
 # "Convert to" in the Dolphin right-click menu (convert/arka-convert): ffmpeg for
 # sound and video (Fedora's build includes MP3, AAC and H.264 through OpenH264),
 # Pillow for pictures, poppler for PDF pages, mat2 for "Remove hidden details".

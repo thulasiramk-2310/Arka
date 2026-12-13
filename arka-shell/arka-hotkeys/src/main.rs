@@ -41,7 +41,7 @@ const HOTKEYS: &[(&str, &[(&str, &str)])] = &[
         ("Meta + G",       "Show all spaces as a grid"),
     ]),
     ("Clipboard", &[
-        ("Meta + V",       "Clipboard history, at the pointer"),
+        ("Meta + V",       "Clipboard history; pick an item to paste it"),
     ]),
     ("Session", &[
         ("Meta + L",       "Lock the screen"),

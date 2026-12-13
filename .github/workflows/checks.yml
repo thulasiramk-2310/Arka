@@ -113,6 +113,10 @@ jobs:
         run: python3 scripts/test-network-settings.py
       - name: Test the wallpaper helper's arguments and the place it picks from the time zone
         run: bash -n arka-wallpaper && python3 -I scripts/test-arka-wallpaper.py
+      - name: Test the change that makes the clipboard history paste
+        run: sh -n clipboard/patch-popup.sh && sh -n clipboard/build.sh && python3 -I scripts/test-clipboard-popup.py
+      - name: Test the dock's start script
+        run: sh -n crystal-dock/arka-dock-start && python3 scripts/test-dock-start.py
       - name: Test which wallpaper the login screen shows at which time
         run: node scripts/test-login-sun.mjs
       - name: Test arka install (permission wording and the app list)
