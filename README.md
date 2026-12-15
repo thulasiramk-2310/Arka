@@ -32,7 +32,7 @@ setting is in place. It does not mean your apps or your network traffic are
 private.
 
 > **Read this first.** ArkaOS is a developer preview. Don't rely on it to
-> protect anything important yet. It has run on one real laptop, where our
+> protect anything important yet. It has run on two laptops, where our
 > installer put it next to Windows; everything else about the installer was
 > tested in VMs. Nothing here is a security guarantee. See the
 > [threat model](docs/THREAT-MODEL.md) and [SECURITY.md](SECURITY.md).
@@ -55,11 +55,11 @@ So we can't show that every item on it was met.
 | Privacy Dashboard | Lists each setting and when it was last checked | VM |
 | Browser sandbox | Firefox runs inside bubblewrap | VM |
 | Permissions app | Switches for the direct grants of Flatpak apps | VM |
-| Capsule | App store front end for Flathub | VM |
-| KDE Plasma look | ArkaOS theme, icons, cursor, sounds, wallpaper | VM, one laptop |
+| App Library (called Capsule in DP1) | App store front end for Flathub | VM |
+| KDE Plasma look | ArkaOS theme, icons, cursor, sounds, wallpaper | VM, two laptops |
 | Boot animation and login screen | Plymouth and SDDM themes | VM |
 | First-boot setup | Creates your account | VM |
-| Wi-Fi, Bluetooth, power profiles | KDE's own tools | Included in the image; Wi-Fi seen on one laptop |
+| Wi-Fi, Bluetooth, power profiles | KDE's own tools | Included in the image; Wi-Fi seen on two laptops |
 | Search, clipboard, file previews | KDE's own tools | VM |
 
 Details: [Release Notes](docs/RELEASE-NOTES-DP1.md) · [Changelog](CHANGELOG.md)
@@ -85,8 +85,8 @@ exactly that: we haven't tried it.
 - **Fixes from that test.** The disk image no longer turns on a serial console,
   which was crash-looping the login there. `scripts/flash-usb.sh` writes and
   verifies USB sticks and repairs the GPT. Browser audio socket access and
-  Capsule's user-level Flathub setup were fixed in the source. None of these is
-  confirmed on the laptop yet. A Capsule install from Flathub did complete in a
+  the app store's user-level Flathub setup were fixed in the source. None of these is
+  confirmed on the laptop yet. An install from Flathub did complete in a
   VM.
 - **Installed next to Windows on that laptop (2026-11-21).** The Arka Install
   live ISO started with Secure Boot on and installed ArkaOS, encrypted with a
@@ -95,8 +95,23 @@ exactly that: we haven't tried it.
   source and have not been tried on the laptop again: Restart on the
   installer's last page did nothing once the stick was out, and the laptop's
   firmware kept Windows first in its boot order, so the last page now says how
-  to change it. Not tried on hardware: BitLocker, unlocking with the TPM chip,
-  any other computer.
+  to change it. Not tried on hardware: BitLocker, unlocking with the TPM chip.
+- **Installed next to Windows on a second laptop (2026-12-11).** A friend's HP
+  Victus 15 (Intel Core with Intel graphics and an NVIDIA RTX 3050). Its Windows
+  EFI partition was full, so Arka Install made a separate one in the free space
+  and installed ArkaOS there, encrypted with a passphrase. ArkaOS and Windows
+  both start from the ArkaOS boot menu, and the laptop has been in use since.
+  Found there: after sleep the built-in screen can stay black (an Intel graphics
+  driver bug that Linux 7.4 fixes; a test build with 7.4 is being tried and is
+  not released), in one reading by hand the battery dropped about 12 % an hour
+  while asleep (cause not known), the Wi-Fi card's firmware crashed once, the
+  clock read 5½ hours ahead at start until the laptop was online, and Brave
+  froze once when a window was closed (a fix is in a test build). Not recorded:
+  whether Secure Boot was on.
+- **More use of the first laptop (2026-12-13).** Twelve problems found there
+  (the dock, App Library pages, the launcher, the cursor, the login picture, the
+  Settings wallpaper list, Firefox's graphics and start-up look) have fixes in a
+  test build. That build has not been tried on the laptop yet.
 - **arka-pulse.** A read-only *System Health* view (`org.arka.pulse`, like
   `arkad`). It only watches, and it says what it can't measure yet. See the
   [design](docs/RELIABILITY-ARKA-PULSE.md).
@@ -314,7 +329,7 @@ exactly that: we haven't tried it.
   can be turned off in System Settings. Tested in a VM with a virtual touchpad.
   Not yet on a real one.
 - **Installing apps shows what they can reach first.** `arka install NAME`, and
-  Capsule's Install button, print what a Flathub app asks for in plain words
+  the App Library's Install button, print what a Flathub app asks for in plain words
   (all your files, every device, the internet and so on) and ask before
   installing it for your account only. The text comes from Flathub's published
   metadata. It limits nothing by itself and does not make an app safe. We read
@@ -470,8 +485,8 @@ exactly that: we haven't tried it.
 - **Early warning for Fedora 45 and 46 (2026-11-28).** A weekly CI job builds
   the image on Fedora 45 and the Fedora 46 tag. It publishes and signs nothing.
 
-Still a developer preview: the installer is new (VM tests, and one install next
-to Windows on one laptop), we have one hardware data point, and the known rough edges are in the release validation notes and the field notes.
+Still a developer preview: the installer is new (VM tests, and installs next
+to Windows on two laptops), only two laptops have run it, and the known rough edges are in the release validation notes and the field notes.
 
 ---
 
@@ -585,19 +600,19 @@ indicators, not evidence of current protection or measured traffic.
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/dp1/capsule.png" width="49%" alt="ArkaOS Capsule: first-party app grid plus an install catalog (Signal, Bitwarden, KeePassXC, ProtonVPN) served from Flathub"/>
+  <img src="assets/screenshots/dp1/capsule.png" width="49%" alt="ArkaOS App Library, called Capsule in DP1: first-party app grid plus an install catalog (Signal, Bitwarden, KeePassXC, ProtonVPN) served from Flathub"/>
   <img src="assets/screenshots/dp1/settings.png" width="49%" alt="ArkaOS Settings: General page with automatic login, ArkaOS version and hostname, and a category sidebar"/>
 </p>
 
 <p align="center"><em>Live DP1 captures (2026-07-11): first-boot wizard, Privacy Dashboard,
-Privacy Report, Capsule, and Settings.</em></p>
+Privacy Report, the app store (then called Capsule), and Settings.</em></p>
 
 </details>
 
 ## Roadmap
 
 <p align="center">
-  <img src="assets/branding/roadmap.svg" width="100%" alt="Roadmap: DP1 released (qcow2 for QEMU, VM only; its exit checklist is not filled in); DP2 in progress (real hardware, installer, signed updates; so far one laptop and a VM-tested installer); Beta, RC and 1.0 not started and not dated"/>
+  <img src="assets/branding/roadmap.svg" width="100%" alt="Roadmap: DP1 released (qcow2 for QEMU, VM only; its exit checklist is not filled in); DP2 in progress (real hardware, installer, signed updates; so far two laptops and an installer tried on both); Beta, RC and 1.0 not started and not dated"/>
 </p>
 
 We don't have dates for Beta, RC or 1.0. DP2's final scope is not fixed yet;
