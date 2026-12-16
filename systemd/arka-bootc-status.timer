@@ -3,7 +3,7 @@ Description=Refresh ArkaOS update status
 
 [Timer]
 OnBootSec=20s
-OnUnitActiveSec=10min
+OnUnitActiveSec=1h
 
 [Install]
 WantedBy=timers.target

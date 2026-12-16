@@ -14,7 +14,7 @@ impl Operation {
         };
         // These are fixed commands, never interpolated user input. Keep both
         // success and failure output visible, and preserve the command's exit code.
-        format!("{command}\nresult=$?\nif [ \"$result\" -eq 0 ]; then\n  printf '%s\\n' '{success}'\nelse\n  printf 'Operation failed (exit %s). Review the error above.\\n' \"$result\"\nfi\nprintf 'Press Enter to close… '\nIFS= read -r reply\nexit \"$result\"\n")
+        format!("{command}\nresult=$?\n# Publish the new status now so the app does not wait for the hourly refresh.\nsudo -n systemctl start --no-block arka-bootc-status.service >/dev/null 2>&1 || true\nif [ \"$result\" -eq 0 ]; then\n  printf '%s\\n' '{success}'\nelse\n  printf 'Operation failed (exit %s). Review the error above.\\n' \"$result\"\nfi\nprintf 'Press Enter to close… '\nIFS= read -r reply\nexit \"$result\"\n")
     }
 }
 
@@ -55,6 +55,25 @@ mod tests {
         assert!(String::from_utf8(output.stdout)
             .unwrap()
             .contains("requested: bootc upgrade --check\n"));
+    }
+
+    #[test]
+    fn check_refreshes_the_published_status_without_changing_the_result() {
+        // The refresh hides its output, so this stand-in sudo also logs to a file.
+        let log = std::env::temp_dir().join(format!("arka-update-sudo-{}.log", std::process::id()));
+        let script = format!(
+            "sudo() {{ printf '%s\\n' \"$*\" >> '{}'; return 0; }}\n{}",
+            log.display(),
+            Operation::Check.script()
+        );
+        let output = Command::new("sh").args(["-c", &script]).stdin(Stdio::null()).output().unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let _ = std::fs::remove_file(&log);
+        assert_eq!(
+            calls,
+            "bootc upgrade --check\n-n systemctl start --no-block arka-bootc-status.service\n"
+        );
+        assert!(output.status.success());
     }
 
     #[test]
