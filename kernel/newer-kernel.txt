@@ -1,4 +1,4 @@
 # A Fedora kernel build newer than this release's own, or nothing. See newer-kernel.sh.
 # 7.4 brings the built-in screen back after sleep on HP Victus 15 laptops (i915: "wake the DPRx for
 # eDP" and "Reject eDP ports whose PPS is already in use"); Fedora 44 had 7.3.8 on 13 December 2026.
-7.4.0-0.rc6.261211gb3b75d4f18c4.50.fc46
+# Wait for the final 7.4 build: 7.4.0-0.rc6.261211gb3b75d4f18c4.50.fc46 was tested in test images.
