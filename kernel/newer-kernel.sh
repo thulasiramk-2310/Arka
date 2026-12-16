@@ -41,7 +41,11 @@ export KERNEL_INSTALL_BYPASS=1
 rpm -e --nodeps "${names[@]}"
 rm -rf "/usr/lib/modules/$have.x86_64"
 rpm -i "$tmp"/*.rpm
+# The package also writes to /boot. The image keeps /boot empty: anything there makes
+# systemd mount the EFI partition at /efi, which does not exist, and efi.automount fails.
+find /boot -mindepth 1 -maxdepth 1 -name "*$version-$release*" -delete
 depmod -a "$version-$release.x86_64"
 [ "$(ls /usr/lib/modules)" = "$version-$release.x86_64" ] && [ -s "/usr/lib/modules/$version-$release.x86_64/vmlinuz" ] ||
     { echo "newer-kernel: unexpected kernels:" /usr/lib/modules/* >&2; exit 1; }
+[ -z "$(ls -A /boot)" ] || { echo "newer-kernel: /boot is not empty:" /boot/* /boot/.[!.]* >&2; exit 1; }
 echo "newer-kernel: $have replaced by $version-$release"
