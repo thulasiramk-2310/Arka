@@ -6,9 +6,10 @@ mod catalog;
 mod perms;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk4::{gio, glib};
@@ -104,10 +105,15 @@ struct St {
 /// An install under way, and the open app pages that show it.
 #[derive(Default)]
 struct Job {
-    percent: Option<u32>,
+    /// The last ARKA-PROGRESS: bytes done, bytes expected, part, parts.
+    last: Option<(u64, u64, u32, u32)>,
+    /// (when, bytes done) over the last SPEED_WINDOW, for the time left.
+    samples: VecDeque<(Instant, u64)>,
+    left: Option<String>,
     pages: Vec<JobPage>,
 }
 
+#[derive(Clone)]
 struct JobPage {
     actions: gtk4::Box,
     note: gtk4::Label,
@@ -361,9 +367,58 @@ async fn collect(from: gio::InputStream, mut line: impl FnMut(&str)) -> String {
     all
 }
 
-/// "progress 47", from `arka install --progress`.
-fn percent(line: &str) -> Option<u32> {
-    line.strip_prefix("progress ")?.trim().parse().ok().filter(|n| *n <= 100)
+/// "ARKA-PROGRESS <done> <expected> <part> <parts> <name>", from `arka install --progress`.
+fn parse_progress(line: &str) -> Option<(u64, u64, u32, u32)> {
+    let mut f = line.strip_prefix("ARKA-PROGRESS ")?.split_whitespace();
+    Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?))
+}
+
+/// The time left is worked out from the speed over this long, and shown once this much is known.
+const SPEED_WINDOW: Duration = Duration::from_secs(20);
+const SPEED_MIN: Duration = Duration::from_secs(5);
+
+/// Adds a sample and gives the time left at the speed over the last SPEED_WINDOW, or None
+/// until there is SPEED_MIN of it to go on.
+fn estimate(samples: &mut VecDeque<(Instant, u64)>, now: Instant, done: u64, total: u64) -> Option<String> {
+    samples.push_back((now, done));
+    while samples.len() > 2 && samples.front().is_some_and(|(t, _)| now.duration_since(*t) > SPEED_WINDOW) {
+        samples.pop_front();
+    }
+    let (t0, d0) = *samples.front()?;
+    let span = now.duration_since(t0);
+    if span < SPEED_MIN {
+        return None;
+    }
+    time_left(total.saturating_sub(done), done.saturating_sub(d0) as f64 / span.as_secs_f64())
+}
+
+/// Time left at the speed of the last few seconds, in words; None until there is a speed.
+fn time_left(left: u64, bytes_per_sec: f64) -> Option<String> {
+    if bytes_per_sec < 1.0 {
+        return None;
+    }
+    let secs = (left as f64 / bytes_per_sec).ceil() as u64;
+    Some(if secs < 45 {
+        "less than a minute left".into()
+    } else if secs < 3600 {
+        format!("about {} min left", secs.div_ceil(60))
+    } else {
+        format!("about {} h {} min left", secs / 3600, (secs % 3600).div_ceil(60).min(59))
+    })
+}
+
+/// The line under the buttons while installing: which part, and the time left.
+fn note_text(step: u32, steps: u32, left: Option<&str>) -> String {
+    let mut bits = Vec::new();
+    if steps > 1 && step > 0 {
+        bits.push(format!("Part {step} of {steps}"));
+    }
+    bits.extend(left.map(str::to_string));
+    if bits.is_empty() {
+        "Large apps can take several minutes.".into()
+    } else {
+        bits.join(" · ")
+    }
 }
 
 fn last_line(s: &str) -> String {
@@ -1020,10 +1075,17 @@ impl JobPage {
         JobPage { actions: actions.clone(), note: note.clone(), text, bar }
     }
 
-    /// 100 is everything downloaded and put in place; Flatpak still tidies up after that.
-    fn show(&self, n: u32) {
-        self.bar.set_fraction(f64::from(n) / 100.0);
-        self.text.set_label(&if n < 100 { format!("Installing… {n}%") } else { "Finishing…".into() });
+    /// Everything fetched is not everything done: Flatpak still puts the parts in place.
+    fn show(&self, done: u64, total: u64, step: u32, steps: u32, left: Option<&str>) {
+        self.bar.set_fraction((done as f64 / total.max(1) as f64).clamp(0.0, 1.0));
+        let text = if done >= total && step >= steps {
+            "Finishing…".to_string()
+        } else {
+            format!("{} of {}", glib::format_size(done), glib::format_size(total))
+        };
+        self.text.set_label(&text);
+        self.bar.update_property(&[gtk4::accessible::Property::Label(&text)]);
+        self.note.set_label(&note_text(step, steps, left));
     }
 }
 
@@ -1034,8 +1096,8 @@ fn fill_actions(st: &S, a: &App, actions: &gtk4::Box, note: &gtk4::Label) {
         note.remove_css_class("al-err");
         note.set_label("Large apps can take several minutes.");
         let page = JobPage::new(actions, note);
-        if let Some(n) = job.percent {
-            page.show(n);
+        if let Some((done, total, step, steps)) = job.last {
+            page.show(done, total, step, steps, job.left.as_deref());
         }
         job.pages.push(page);
         return;
@@ -1059,10 +1121,15 @@ fn fill_actions(st: &S, a: &App, actions: &gtk4::Box, note: &gtk4::Label) {
                 let (st, a) = (st.clone(), a.clone());
                 glib::spawn_future_local(async move {
                     let (ok, out, err) = run_lines(&["arka", "install", &a.id, "--yes", "--any", "--progress"], |l| {
-                        if let (Some(n), Some(job)) = (percent(l), st.jobs.borrow_mut().get_mut(&a.id)) {
-                            job.percent = Some(n);
-                            job.pages.iter().for_each(|p| p.show(n));
-                        }
+                        let Some((done, total, step, steps)) = parse_progress(l).filter(|p| p.1 > 0) else { return };
+                        let mut jobs = st.jobs.borrow_mut();
+                        let Some(job) = jobs.get_mut(&a.id) else { return };
+                        job.last = Some((done, total, step, steps));
+                        job.left = estimate(&mut job.samples, Instant::now(), done, total);
+                        let left = job.left.clone();
+                        let pages = job.pages.clone();
+                        drop(jobs);
+                        pages.iter().for_each(|p| p.show(done, total, step, steps, left.as_deref()));
                     })
                     .await;
                     refresh_installed(&st).await;
@@ -1427,12 +1494,42 @@ mod tests {
     }
 
     #[test]
-    fn percent_reads_only_progress_lines() {
-        assert_eq!(percent("progress 0"), Some(0));
-        assert_eq!(percent("progress 47"), Some(47));
-        assert_eq!(percent("progress 100"), Some(100));
-        assert_eq!(percent("progress 101"), None);
-        assert_eq!(percent("progress"), None);
-        assert_eq!(percent("Source: Flathub, org.kde.kcalc."), None);
+    fn progress_fields_are_read_in_order() {
+        assert_eq!(
+            parse_progress("ARKA-PROGRESS 944287 1068092 1 1 com.github.tchx84.Flatseal"),
+            Some((944287, 1068092, 1, 1))
+        );
+        assert_eq!(parse_progress("ARKA-PROGRESS 0 0 0 0 "), Some((0, 0, 0, 0)));
+        assert_eq!(parse_progress("ARKA-PROGRESS 12 x 1 1"), None);
+        assert_eq!(parse_progress("progress 47"), None);
+        assert_eq!(parse_progress("Source: Flathub, org.kde.kcalc."), None);
+    }
+
+    #[test]
+    fn time_left_rounds_up_and_waits_for_a_speed() {
+        assert_eq!(time_left(1_000, 0.0), None);
+        assert_eq!(time_left(10_000_000, 1_000_000.0).as_deref(), Some("less than a minute left"));
+        assert_eq!(time_left(61_000_000, 1_000_000.0).as_deref(), Some("about 2 min left"));
+        assert_eq!(time_left(1_250_000_000, 1_250_000.0).as_deref(), Some("about 17 min left"));
+        assert_eq!(time_left(5_000_000_000, 1_000_000.0).as_deref(), Some("about 1 h 24 min left"));
+    }
+
+    #[test]
+    fn estimate_waits_five_seconds_then_uses_the_recent_speed() {
+        let t0 = Instant::now();
+        let mut s = VecDeque::new();
+        assert_eq!(estimate(&mut s, t0, 0, 71_000_000), None);
+        assert_eq!(estimate(&mut s, t0 + Duration::from_secs(3), 3_000_000, 71_000_000), None);
+        let left = estimate(&mut s, t0 + Duration::from_secs(10), 10_000_000, 71_000_000);
+        assert_eq!(left.as_deref(), Some("about 2 min left"));
+    }
+
+    #[test]
+    fn note_names_the_part_and_the_time_left() {
+        assert_eq!(note_text(0, 0, None), "Large apps can take several minutes.");
+        assert_eq!(note_text(1, 1, None), "Large apps can take several minutes.");
+        assert_eq!(note_text(2, 5, None), "Part 2 of 5");
+        assert_eq!(note_text(1, 1, Some("about 3 min left")), "about 3 min left");
+        assert_eq!(note_text(2, 5, Some("about 3 min left")), "Part 2 of 5 · about 3 min left");
     }
 }
