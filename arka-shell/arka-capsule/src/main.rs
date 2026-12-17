@@ -855,6 +855,12 @@ fn app_page(st: &S, a: &App) {
         facts.append(f);
     }
     body.append(&facts);
+    let dl_note = label("", &["caption", "dim-label"]);
+    dl_note.set_xalign(0.0);
+    dl_note.set_wrap(true);
+    dl_note.set_margin_top(8);
+    dl_note.set_visible(false);
+    body.append(&dl_note);
 
     let cols = grid(2);
     cols.add_css_class("al-text");
@@ -915,6 +921,7 @@ fn app_page(st: &S, a: &App) {
 
     let id = a.id.clone();
     let scope = st.scope.get();
+    let not_installed = !st.installed.borrow().contains_key(&a.id);
     glib::spawn_future_local(async move {
         let (ok, out, err) = run(&["flatpak", "remote-info", scope, "flathub", &id]).await;
         let pick = |key: &str| {
@@ -929,6 +936,20 @@ fn app_page(st: &S, a: &App) {
         } else {
             dl.set_label("Unavailable");
             disk.set_label("Unavailable");
+        }
+        // What installing it downloads on this computer now: the app plus the shared parts
+        // (runtimes) it needs that aren't here yet. Flathub's "Download Size" is the app alone.
+        if ok && not_installed && scope == "--user" {
+            let (sok, sout, _) = run(&["arka", "size", &id, "--any"]).await;
+            if let Some((total, app)) = sok.then(|| parse_size(&sout)).flatten() {
+                if total > 0 {
+                    dl.set_label(&glib::format_size(total));
+                    if let Some(text) = size_note(total, app) {
+                        dl_note.set_label(&text);
+                        dl_note.set_visible(true);
+                    }
+                }
+            }
         }
         let (ok, meta, err2) = run(&["flatpak", "remote-info", "--show-metadata", scope, "flathub", &id]).await;
         while let Some(c) = reach_list.first_child() {
@@ -1370,9 +1391,40 @@ fn about(st: &S) {
     d.present(Some(&st.window));
 }
 
+/// "ARKA-SIZE <total> <app>" from `arka size`.
+fn parse_size(out: &str) -> Option<(u64, u64)> {
+    let l = out.lines().find_map(|l| l.strip_prefix("ARKA-SIZE "))?;
+    let mut f = l.split_whitespace();
+    Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?))
+}
+
+/// Says how much of a first install is shared parts, when that is most of it.
+fn size_note(total: u64, app: u64) -> Option<String> {
+    let shared = total.saturating_sub(app);
+    (shared > app / 4 && shared > 20_000_000).then(|| {
+        format!(
+            "About {} in all on this computer: {} for the app and {} of shared parts. Other apps that need the same version of those parts use this copy and don't download it again.",
+            glib::format_size(total),
+            glib::format_size(app),
+            glib::format_size(shared)
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn size_is_read_and_explained_only_when_shared_parts_matter() {
+        assert_eq!(parse_size("ARKA-SIZE 1248143260 271148767\n"), Some((1248143260, 271148767)));
+        assert_eq!(parse_size("error: no\n"), None);
+        let note = size_note(1_248_143_260, 271_148_767).unwrap();
+        assert!(note.contains("for the app") && note.contains("shared parts"), "{note}");
+        assert_eq!(size_note(60_000_000, 58_000_000), None);
+        assert_eq!(size_note(300_000_000, 290_000_000), None);
+        assert_eq!(size_note(0, 0), None);
+    }
 
     #[test]
     fn percent_reads_only_progress_lines() {
