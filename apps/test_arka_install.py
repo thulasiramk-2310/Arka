@@ -1,7 +1,9 @@
 import importlib.machinery
 import importlib.util
 import os
+import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 loader = importlib.machinery.SourceFileLoader("arka_install", os.path.join(HERE, "arka-install"))
@@ -84,6 +86,48 @@ class Catalog(unittest.TestCase):
         self.assertEqual(arka.find("vlc", cat)["id"], "org.videolan.VLC")
         self.assertEqual(arka.find("ORG.VIDEOLAN.VLC", cat)["name"], "VLC")
         self.assertIsNone(arka.find("nope", cat))
+
+
+class DownloadLanguages(unittest.TestCase):
+    """Flatpak fetches every translation under a C locale; arka picks the system language."""
+
+    def run_with(self, env, conf=None):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "locale.conf")
+            if conf is not None:
+                with open(path, "w") as f:
+                    f.write(conf)
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(arka, "LOCALE_CONF", path):
+                arka.download_languages()
+                return os.environ.get("LANGUAGE")
+
+    def test_a_c_locale_takes_the_system_language(self):
+        self.assertEqual(self.run_with({"LC_ALL": "C"}, 'LANG="ta_IN.UTF-8"\n'), "ta_IN")
+
+    def test_no_system_language_means_english(self):
+        self.assertEqual(self.run_with({"LC_ALL": "C"}, "# fallback\nLANG=C.UTF-8\n"), "en")
+        self.assertEqual(self.run_with({}), "en")
+
+    def test_a_real_locale_is_left_alone(self):
+        self.assertIsNone(self.run_with({"LANG": "de_DE.UTF-8"}, 'LANG="ta_IN.UTF-8"\n'))
+        self.assertEqual(self.run_with({"LC_ALL": "C", "LANGUAGE": "fr"}, 'LANG="ta_IN.UTF-8"\n'), "fr")
+
+
+class ExpectedSize(unittest.TestCase):
+    class Op:
+        def __init__(self, ref, size, subpaths=()):
+            self.ref, self.size, self.subpaths = ref, size, list(subpaths)
+        def get_ref(self): return self.ref
+        def get_download_size(self): return self.size
+        def get_subpaths(self): return self.subpaths
+
+    def test_translations_for_a_few_languages_are_not_counted_in_full(self):
+        self.assertEqual(arka._expected(self.Op("runtime/org.gnome.Platform.Locale/x86_64/50", 386990548, ["/en"])), 0)
+
+    def test_everything_else_counts_what_flathub_states(self):
+        self.assertEqual(arka._expected(self.Op("runtime/org.gnome.Platform.Locale/x86_64/50", 386990548)), 386990548)
+        self.assertEqual(arka._expected(self.Op("runtime/org.gnome.Platform/x86_64/50", 421295676, ["/x"])), 421295676)
+        self.assertEqual(arka._expected(self.Op("app/com.visualstudio.code/x86_64/stable", 271148767)), 271148767)
 
 
 if __name__ == "__main__":
