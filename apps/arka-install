@@ -13,8 +13,8 @@ Apps come from Flathub and install for your account only, so no password is need
 and nothing in the system image changes. The suggested list (/usr/share/arkaos/apps.json)
 is a selection by ArkaOS, not an audit: nobody here has reviewed these apps' code.
 APP is a name from that list or a Flathub id such as org.videolan.VLC; an id that
-isn't on the list needs --any. With --yes, --progress prints "progress N" lines as it
-installs; the App Library uses it. Exit codes: 0 installed, 3 you said no, anything else failed. Flatpak permissions limit what an app can reach;
+isn't on the list needs --any. With --yes, --progress prints `ARKA-PROGRESS <bytes done> <bytes expected> <part> <parts> <name>`
+lines as it installs; the App Library uses it. Exit codes: 0 installed, 3 you said no, anything else failed. Flatpak permissions limit what an app can reach;
 they don't make an app safe.
 """
 
@@ -28,6 +28,7 @@ CATALOG = os.environ.get("ARKA_APPS_CATALOG", "/usr/share/arkaos/apps.json")
 LOCALE_CONF = os.environ.get("ARKA_LOCALE_CONF", "/etc/locale.conf")
 REMOTE = "flathub"
 SIZE_TAG = "ARKA-SIZE"
+PROGRESS_TAG = "ARKA-PROGRESS"
 REMOTE_URL = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 
 # Plain words for what a Flatpak permission lets an app do. "wide" ones are listed
@@ -227,21 +228,37 @@ def cmd_install(args):
     sys.exit(flatpak("install", "--user", "-y", *quiet(), REMOTE, app["id"])[0])
 
 
-class Progress:
-    """How much of a whole install is done, over every part of it (the app, its runtime, ...),
-    each counted by its download size. Says each whole percent once, and never goes back."""
+class ByteProgress:
+    """Bytes fetched over every part of an install (the app, its runtime, ...). Each part adds
+    what it really fetched when the next one starts. The total is what Flathub says the parts
+    download, raised if a part fetches more (extra data from the app's maker)."""
 
-    def __init__(self, sizes, say):
-        self.sizes = [max(s, 1) for s in sizes]
+    def __init__(self, say):
         self.say = say
-        self.last = -1
+        self.done = self.total = self.step = self.steps = self.moved = 0
+        self.current = ""
 
-    def update(self, index, percent):
-        before = sum(self.sizes[:index])
-        now = int((before * 100 + self.sizes[index] * max(0, min(percent, 100))) / sum(self.sizes))
-        if now > self.last:
-            self.last = now
-            self.say(now)
+    def report(self):
+        cur = self.done + self.moved
+        self.total = max(self.total, cur)
+        self.say(cur, self.total, self.step, self.steps, self.current)
+
+    def begin(self, expected):
+        self.steps = len(expected)
+        self.total = sum(expected)
+        self.report()
+
+    def part(self, name):
+        if self.step:
+            self.done += self.moved
+        self.moved = 0
+        self.step += 1
+        self.current = name
+        self.report()
+
+    def moved_to(self, n):
+        self.moved = max(self.moved, n)
+        self.report()
 
 
 def _transaction(app_id):
@@ -256,7 +273,10 @@ def _transaction(app_id):
     code, ref, err = flatpak("remote-info", "--user", "--show-ref", REMOTE, app_id, capture=True)
     if code != 0:
         die(f"couldn't read {app_id} on Flathub: " + (err.strip().splitlines() or ["unknown error"])[-1])
-    tx = Flatpak.Transaction.new_for_installation(Flatpak.Installation.new_user(None), None)
+    try:
+        tx = Flatpak.Transaction.new_for_installation(Flatpak.Installation.new_user(None), None)
+    except GLib.Error as e:
+        die(f"couldn't open your account's apps: {e.message}")
     tx.set_no_interaction(True)
     tx.add_default_dependency_sources()
     tx.connect("choose-remote-for-ref", lambda *_: 0)
@@ -295,34 +315,32 @@ def cmd_size(args):
 
 
 def install_with_progress(app_id):
-    """Install through Flatpak's own library, printing "progress N" lines (N is 0 to 100) for the
-    App Library. Returns the exit code, or None when the library isn't here to be used."""
+    """Install through Flatpak's own library, printing PROGRESS_TAG lines (see the top of this
+    file) for the App Library. Returns the exit code, or None when the library isn't here."""
     made = _transaction(app_id)
     if made is None:
         return None
     tx, Flatpak, GLib, ref = made
-    ops, progress = [], []
+    progress = ByteProgress(lambda done, total, step, steps, name:
+                            print(f"{PROGRESS_TAG} {done} {total} {step} {steps} {name}", flush=True))
+    failed = []
 
     def ready(tx):
-        ops.extend(tx.get_operations())
-        progress.append(Progress([_expected(op) for op in ops],
-                                 lambda n: print(f"progress {n}", flush=True)))
+        progress.begin([_expected(op) for op in tx.get_operations()])
         return True
 
-    def place(op):
-        return next((i for i, o in enumerate(ops) if o.get_ref() == op.get_ref()), None)
-
     def new_operation(_tx, op, status):
-        i = place(op)
-        if i is not None:
-            status.set_update_frequency(250)
-            status.connect("changed", lambda p: progress[0].update(i, p.get_progress()))
+        status.set_update_frequency(400)
+        r = op.get_ref()
+        progress.part(r.split("/")[1] if "/" in r else r)
+        status.connect("changed", lambda p: progress.moved_to(p.get_bytes_transferred()))
 
     def operation_error(_tx, _op, error, details):
         # The same as the flatpak command: a part the app can do without doesn't stop the install.
         if details & Flatpak.TransactionErrorDetails.NON_FATAL:
             print(f"Warning: {error.message}", file=sys.stderr)
             return True
+        failed.append(error.message)
         return False
 
     try:
@@ -332,7 +350,7 @@ def install_with_progress(app_id):
         tx.add_install(REMOTE, ref.strip(), None)
         tx.run(None)
     except GLib.Error as e:
-        print(f"error: {e.message}", file=sys.stderr)
+        print("error: " + (failed[0] if failed else e.message), file=sys.stderr)
         return 1
     return 0
 

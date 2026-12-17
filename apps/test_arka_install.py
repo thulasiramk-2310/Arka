@@ -1,11 +1,10 @@
 import contextlib
 import importlib.machinery
-import io
-import types
-from unittest import mock
 import importlib.util
+import io
 import os
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -54,16 +53,20 @@ class Permissions(unittest.TestCase):
         self.assertIn("don't make it safe", text)
 
 
-class ProgressPercent(unittest.TestCase):
-    def test_parts_count_by_size_and_never_go_back(self):
+class ByteProgress(unittest.TestCase):
+    def test_bytes_add_up_across_parts_and_never_go_back(self):
         said = []
-        p = arka.Progress([300, 100, 0], said.append)
-        for index, percent in [(0, 0), (0, 50), (0, 50), (0, 100), (1, 0), (1, 100), (0, 10), (2, 100), (2, 250)]:
-            p.update(index, percent)
-        self.assertEqual(said[0], 0)
-        self.assertEqual(said, sorted(set(said)))
-        self.assertIn(37, said)
-        self.assertEqual(said[-1], 100)
+        p = arka.ByteProgress(lambda *a: said.append(a))
+        p.begin([100, 0, 50])
+        self.assertEqual(said[-1][:4], (0, 150, 0, 3))
+        p.part("a")
+        p.moved_to(60)
+        p.moved_to(40)
+        self.assertEqual(said[-1][0], 60)
+        p.part("b")
+        self.assertEqual(said[-1][:4], (60, 150, 2, 3))
+        p.moved_to(200)
+        self.assertEqual(said[-1][:2], (260, 260))
 
 
 class Catalog(unittest.TestCase):
