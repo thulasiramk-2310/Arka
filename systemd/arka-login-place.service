@@ -1,0 +1,21 @@
+[Unit]
+Description=Tell the login screen which city's sun to follow
+# The city named by the time zone, from the list on this computer; nothing is sent anywhere.
+Documentation=file:///usr/libexec/arka-wallpaper
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+RuntimeDirectory=arka-login
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/libexec/arka-wallpaper login-place /run/arka-login/Place.qml
+# The login screen works without it (it goes by the hour), so never hold up the boot.
+TimeoutStartSec=5
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical.target

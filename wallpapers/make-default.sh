@@ -33,12 +33,15 @@ tri() {  # apex-y half-width -> polygon
 }
 SW=$(( H / 900 + 1 ))
 
+# One thread and a fixed seed: the same grain, so the same file, on every image build.
+export MAGICK_THREAD_LIMIT=1
+
 magick -size "${W}x${H}" gradient:"$TOP"-"$BOTTOM" \
   -fill none -stroke "$LINE" -strokewidth "$SW" \
   -draw "$(tri 120 467)" -draw "$(tri 250 392)" \
   \( -size "${W}x${H}" xc:none -fill none -stroke "$LINE_ACCENT" -strokewidth "$SW" \
      -draw "$(tri 380 317)" -channel A -evaluate multiply "$GREEN_A" +channel \) \
   -compose Over -composite \
-  \( -size "${W}x${H}" xc:gray50 -attenuate 0.05 +noise Gaussian -colorspace gray \) \
+  \( -size "${W}x${H}" xc:gray50 -seed 1 -attenuate 0.05 +noise Gaussian -colorspace gray \) \
   -compose Overlay -composite \
-  -depth 8 -strip "$OUT"
+  -depth 8 -strip -define png:exclude-chunks=date,time "$OUT"

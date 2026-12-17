@@ -40,7 +40,10 @@ const CSS: &str = "
 .al-card { padding: 16px; border-radius: 12px; }
 .al-card:hover { background-color: alpha(@card_fg_color, 0.04); }
 .al-card label { color: @card_fg_color; }
-.al-card label.dim-label { color: alpha(@card_fg_color, 0.62); }
+.al-card label.dim-label { color: alpha(@card_fg_color, 0.68); opacity: 1; }
+.al-grid > flowboxchild { padding: 0; }
+.al-text > flowboxchild:hover, .al-text > flowboxchild:active { background: none; }
+.al-link { padding-left: 0; padding-right: 0; }
 .al-name { font-weight: 600; font-size: 15px; }
 .al-dev { font-size: 13px; }
 .al-sum { font-size: 13.5px; }
@@ -94,6 +97,22 @@ struct St {
     update_error: RefCell<Option<String>>,
     load: RefCell<Load>,
     current: Cell<usize>,
+    /// Installs under way, by app id.
+    jobs: RefCell<HashMap<String, Job>>,
+}
+
+/// An install under way, and the open app pages that show it.
+#[derive(Default)]
+struct Job {
+    percent: Option<u32>,
+    pages: Vec<JobPage>,
+}
+
+struct JobPage {
+    actions: gtk4::Box,
+    note: gtk4::Label,
+    text: gtk4::Label,
+    bar: gtk4::ProgressBar,
 }
 
 type S = Rc<St>;
@@ -213,6 +232,7 @@ fn build_ui(app: &adw::Application) {
         update_error: RefCell::new(None),
         load: RefCell::new(Load::Loading),
         current: Cell::new(0),
+        jobs: RefCell::new(HashMap::new()),
     });
 
     {
@@ -306,6 +326,44 @@ async fn run(args: &[&str]) -> (bool, String, String) {
         },
         Err(e) => (false, String::new(), e.to_string()),
     }
+}
+
+/// Like `run`, and calls `line` with each line of output as it comes.
+async fn run_lines(args: &[&str], mut line: impl FnMut(&str)) -> (bool, String, String) {
+    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE);
+    launcher.setenv("LC_ALL", "C", true);
+    let argv: Vec<&std::ffi::OsStr> = args.iter().map(|s| std::ffi::OsStr::new(*s)).collect();
+    let p = match launcher.spawn(&argv) {
+        Ok(p) => p,
+        Err(e) => return (false, String::new(), e.to_string()),
+    };
+    let errors = p.stderr_pipe().map(|e| glib::spawn_future_local(collect(e, |_| {})));
+    let out = match p.stdout_pipe() {
+        Some(o) => collect(o, &mut line).await,
+        None => String::new(),
+    };
+    let err = match errors {
+        Some(h) => h.await.unwrap_or_default(),
+        None => String::new(),
+    };
+    let ended = p.wait_future().await.is_ok();
+    (ended && p.is_successful(), out, err)
+}
+
+async fn collect(from: gio::InputStream, mut line: impl FnMut(&str)) -> String {
+    let lines = gio::DataInputStream::new(&from);
+    let mut all = String::new();
+    while let Ok(Some(l)) = lines.read_line_utf8_future(glib::Priority::DEFAULT).await {
+        line(&l);
+        all.push_str(&l);
+        all.push('\n');
+    }
+    all
+}
+
+/// "progress 47", from `arka install --progress`.
+fn percent(line: &str) -> Option<u32> {
+    line.strip_prefix("progress ")?.trim().parse().ok().filter(|n| *n <= 100)
 }
 
 fn last_line(s: &str) -> String {
@@ -472,6 +530,7 @@ fn heading(body: &gtk4::Box, title: &str, note: &str) {
 
 fn grid(cols: u32) -> gtk4::FlowBox {
     let g = gtk4::FlowBox::new();
+    g.add_css_class("al-grid");
     g.set_homogeneous(true);
     g.set_max_children_per_line(cols);
     g.set_min_children_per_line(1);
@@ -516,9 +575,13 @@ fn publisher(a: &App) -> gtk4::Box {
 /// One app card. `about` replaces Flathub's summary (ArkaOS's own line for its picks).
 fn card(st: &S, a: Option<&App>, name: &str, about: &str, id: &str) -> gtk4::Button {
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
-    row.append(&app_icon(a, 52));
+    let icon = app_icon(a, 52);
+    // The tallest card sets the height of them all; centred, a short one doesn't hang from the top.
+    icon.set_valign(gtk4::Align::Center);
+    row.append(&icon);
     let col = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
     col.set_hexpand(true);
+    col.set_valign(gtk4::Align::Center);
     let n = label(name, &["al-name"]);
     n.set_max_width_chars(18);
     n.set_wrap(false);
@@ -794,8 +857,8 @@ fn app_page(st: &S, a: &App) {
     body.append(&facts);
 
     let cols = grid(2);
-    cols.set_homogeneous(false);
-    cols.set_column_spacing(40);
+    cols.add_css_class("al-text");
+    cols.set_column_spacing(48);
     cols.set_margin_top(18);
     let reach = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     reach.set_hexpand(true);
@@ -824,16 +887,26 @@ fn app_page(st: &S, a: &App) {
     let src = label(&format!("Source: Flathub, {}. Installs for your account only.", a.id), &["caption", "dim-label"]);
     src.set_margin_top(8);
     about.append(&src);
+    // FlowBox puts the two side by side only if their natural widths fit, and a label's natural
+    // width is its whole text on one line: without a limit they always ended up stacked.
+    narrow(about.upcast_ref());
     if !a.homepage.is_empty() {
         let host = a.homepage.split("//").nth(1).unwrap_or(&a.homepage).trim_end_matches('/').to_string();
         let link = gtk4::LinkButton::with_label(&a.homepage, &host);
         link.set_halign(gtk4::Align::Start);
+        link.add_css_class("al-link");
         about.append(&link);
     }
     cols.insert(&about, -1);
+    // Two columns of text, not two things to press: the keyboard goes past them.
+    for n in 0..2 {
+        if let Some(c) = cols.child_at_index(n) {
+            c.set_focusable(false);
+        }
+    }
     body.append(&cols);
 
-    let clamp = adw::Clamp::builder().maximum_size(1120).tightening_threshold(900).child(&body).build();
+    let clamp = adw::Clamp::builder().maximum_size(1280).tightening_threshold(1000).child(&body).build();
     let sc = gtk4::ScrolledWindow::new();
     sc.set_hscrollbar_policy(gtk4::PolicyType::Never);
     sc.set_child(Some(&clamp));
@@ -876,19 +949,34 @@ fn app_page(st: &S, a: &App) {
             i.add_css_class("dim-label");
             row.append(&i);
             let t = label(&r.text, &[]);
+            t.set_max_width_chars(24);
             t.set_hexpand(true);
             row.append(&t);
             if r.wide {
                 let w = label("Broad access", &["al-wide"]);
                 w.set_valign(gtk4::Align::Start);
+                w.set_wrap(false);
+                w.set_margin_top(2);
                 row.append(&w);
             }
             reach_list.append(&row);
         }
         let c = label(perms::CAVEAT, &["caption", "dim-label"]);
+        c.set_max_width_chars(30);
         c.set_margin_top(12);
         reach_list.append(&c);
     });
+}
+
+/// Keep the labels in `b` from asking for their whole text on one line.
+fn narrow(b: &gtk4::Widget) {
+    let mut w = b.first_child();
+    while let Some(x) = w {
+        if let Some(l) = x.downcast_ref::<gtk4::Label>() {
+            l.set_max_width_chars(40);
+        }
+        w = x.next_sibling();
+    }
 }
 
 fn clear(b: &gtk4::Box) {
@@ -897,8 +985,40 @@ fn clear(b: &gtk4::Box) {
     }
 }
 
+impl JobPage {
+    fn new(actions: &gtk4::Box, note: &gtk4::Label) -> Self {
+        let text = label("Installing…", &["numeric"]);
+        text.set_focusable(true);
+        text.set_wrap(false);
+        text.set_xalign(1.0);
+        let bar = gtk4::ProgressBar::new();
+        bar.set_size_request(180, -1);
+        bar.update_property(&[gtk4::accessible::Property::Label("Installing")]);
+        actions.append(&text);
+        actions.append(&bar);
+        JobPage { actions: actions.clone(), note: note.clone(), text, bar }
+    }
+
+    /// 100 is everything downloaded and put in place; Flatpak still tidies up after that.
+    fn show(&self, n: u32) {
+        self.bar.set_fraction(f64::from(n) / 100.0);
+        self.text.set_label(&if n < 100 { format!("Installing… {n}%") } else { "Finishing…".into() });
+    }
+}
+
 fn fill_actions(st: &S, a: &App, actions: &gtk4::Box, note: &gtk4::Label) {
     clear(actions);
+    if let Some(job) = st.jobs.borrow_mut().get_mut(&a.id) {
+        note.set_visible(true);
+        note.remove_css_class("al-err");
+        note.set_label("Large apps can take several minutes.");
+        let page = JobPage::new(actions, note);
+        if let Some(n) = job.percent {
+            page.show(n);
+        }
+        job.pages.push(page);
+        return;
+    }
     let inst = st.installed.borrow().get(&a.id).cloned();
     match inst {
         None => {
@@ -908,21 +1028,32 @@ fn fill_actions(st: &S, a: &App, actions: &gtk4::Box, note: &gtk4::Label) {
             actions.append(&b);
             let (st, a, actions, note) = (st.clone(), a.clone(), actions.clone(), note.clone());
             b.connect_clicked(move |_| {
-                busy(&actions, "Installing…");
-                note.set_visible(true);
-                note.remove_css_class("al-err");
-                note.set_label("Large apps can take several minutes.");
-                let (st, a, actions, note) = (st.clone(), a.clone(), actions.clone(), note.clone());
+                st.jobs.borrow_mut().insert(a.id.clone(), Job::default());
+                fill_actions(&st, &a, &actions, &note);
+                // The button is gone. Without this the focus went to the next thing on the page, and the
+                // page scrolled down to it, away from the progress.
+                if let Some(progress) = actions.first_child() {
+                    progress.grab_focus();
+                }
+                let (st, a) = (st.clone(), a.clone());
                 glib::spawn_future_local(async move {
-                    let (ok, out, err) = run(&["arka", "install", &a.id, "--yes", "--any"]).await;
+                    let (ok, out, err) = run_lines(&["arka", "install", &a.id, "--yes", "--any", "--progress"], |l| {
+                        if let (Some(n), Some(job)) = (percent(l), st.jobs.borrow_mut().get_mut(&a.id)) {
+                            job.percent = Some(n);
+                            job.pages.iter().for_each(|p| p.show(n));
+                        }
+                    })
+                    .await;
                     refresh_installed(&st).await;
-                    if ok {
-                        note.set_visible(false);
-                    } else {
-                        note.add_css_class("al-err");
-                        note.set_label(&format!("Not installed: {}", last_line(if err.is_empty() { &out } else { &err })));
+                    let job = st.jobs.borrow_mut().remove(&a.id).unwrap_or_default();
+                    for p in job.pages {
+                        p.note.set_visible(!ok);
+                        if !ok {
+                            p.note.add_css_class("al-err");
+                            p.note.set_label(&format!("Not installed: {}", last_line(if err.is_empty() { &out } else { &err })));
+                        }
+                        fill_actions(&st, &a, &p.actions, &p.note);
                     }
-                    fill_actions(&st, &a, &actions, &note);
                 });
             });
         }
@@ -1237,4 +1368,19 @@ fn about(st: &S) {
         .build();
     d.add_credit_section(Some("Icons"), &["Phosphor Icons (MIT) https://phosphoricons.com"]);
     d.present(Some(&st.window));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_reads_only_progress_lines() {
+        assert_eq!(percent("progress 0"), Some(0));
+        assert_eq!(percent("progress 47"), Some(47));
+        assert_eq!(percent("progress 100"), Some(100));
+        assert_eq!(percent("progress 101"), None);
+        assert_eq!(percent("progress"), None);
+        assert_eq!(percent("Source: Flathub, org.kde.kcalc."), None);
+    }
 }

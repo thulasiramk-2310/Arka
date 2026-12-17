@@ -1,0 +1,18 @@
+{
+    "KPlugin": {
+        "Id": "arka-unstick",
+        "Name": "Free stuck browsers",
+        "Description": "When a browser stops answering because its graphics process is stuck, restarts that process and keeps the tabs.",
+        "Authors": [
+            {
+                "Name": "ArkaOS"
+            }
+        ],
+        "EnabledByDefault": true,
+        "License": "MIT",
+        "Version": "1.0"
+    },
+    "KPackageStructure": "KWin/Script",
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js"
+}

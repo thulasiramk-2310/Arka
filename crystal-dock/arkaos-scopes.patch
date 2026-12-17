@@ -1,0 +1,209 @@
+Start each app in a systemd scope of its own, so its memory is not counted as the dock's and it
+stays open when the dock restarts.
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index d5f51e0..c7e0560 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -173,3 +173,7 @@ enable_testing()
+ add_executable(application_menu_config_test model/application_menu_config_test.cc)
+ target_link_libraries(application_menu_config_test Qt6::Test crystal-dock_lib ${LIBS})
+ add_test(application_menu_config_test application_menu_config_test)
++
++add_executable(command_utils_test utils/command_utils_test.cc)
++target_link_libraries(command_utils_test Qt6::Test crystal-dock_lib ${LIBS})
++add_test(command_utils_test command_utils_test)
+diff --git a/src/utils/command_utils.h b/src/utils/command_utils.h
+index 0f43d6c..e4d16e5 100644
+--- a/src/utils/command_utils.h
++++ b/src/utils/command_utils.h
+@@ -22,6 +22,9 @@
+ #include <vector>
+ 
+ #include <QDir>
++#include <QFileInfo>
++#include <QRandomGenerator>
++#include <QStandardPaths>
+ #include <QString>
+ #include <QStringList>
+ 
+@@ -71,6 +74,41 @@ inline QString commandExists(std::vector<const char*> commands) {
+   return QString();
+ }
+ 
++// Name of the systemd scope an app runs in, as in systemd's desktop environment notes:
++// app-<launcher>-<application id>-<random>.scope, with anything but letters, digits, ":",
++// "_" and "." written as \\xNN. System monitors read the application id back from it.
++inline QString appScopeName(const QString& appId, quint32 random) {
++  QString escaped;
++  for (const char c : appId.toUtf8()) {
++    const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
++        || c == ':' || c == '_' || (c == '.' && !escaped.isEmpty());
++    escaped += plain ? QString(QChar(c))
++                     : QString("\\x%1").arg(static_cast<uchar>(c), 2, 16, QChar('0'));
++  }
++  return QString("app-crystaldock-%1-%2.scope").arg(escaped).arg(random);
++}
++
++// Puts an app in a systemd scope of its own. Started directly, it stays in the dock's control
++// group: its memory is counted as the dock's, and when the dock runs as a service the app is
++// closed when that service stops. The command is returned as it is when there is no systemd
++// user session, or when the program can't be found (so the caller still sees it fail).
++inline QStringList inOwnScope(const QStringList& command, const QString& appId) {
++  if (command.isEmpty() || QStandardPaths::findExecutable(command.first()).isEmpty()) {
++    return command;
++  }
++  const QString systemdRun = QStandardPaths::findExecutable("systemd-run");
++  const QString runtimeDir = qEnvironmentVariable("XDG_RUNTIME_DIR");
++  if (systemdRun.isEmpty() || runtimeDir.isEmpty()
++      || !QFileInfo::exists(runtimeDir + "/systemd/private")) {
++    return command;
++  }
++  const QString id = appId.isEmpty() ? QFileInfo(command.first()).fileName() : appId;
++  return QStringList{systemdRun, "--user", "--scope", "--quiet", "--collect",
++                     "--slice=app.slice",
++                     "--unit=" + appScopeName(id, QRandomGenerator::global()->generate()),
++                     "--"} + command;
++}
++
+ }  // namespace crystaldock
+ 
+ #endif  // CRYSTALDOCK_COMMAND_UTILS_H_
+diff --git a/src/utils/command_utils_test.cc b/src/utils/command_utils_test.cc
+new file mode 100644
+index 0000000..69b5cbc
+--- /dev/null
++++ b/src/utils/command_utils_test.cc
+@@ -0,0 +1,75 @@
++/*
++ * This file is part of Crystal Dock.
++ * Copyright (C) 2022 Viet Dang (dangvd@gmail.com)
++ *
++ * Crystal Dock is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * Crystal Dock is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with Crystal Dock.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include "command_utils.h"
++
++#include <QTemporaryDir>
++#include <QTest>
++
++namespace crystaldock {
++
++class CommandUtilsTest : public QObject {
++  Q_OBJECT
++
++ private slots:
++  void appScopeName_plainId();
++  void appScopeName_escapesId();
++  void inOwnScope_wrapsCommand();
++  void inOwnScope_missingProgramUnchanged();
++  void inOwnScope_noUserSessionUnchanged();
++};
++
++void CommandUtilsTest::appScopeName_plainId() {
++  QCOMPARE(appScopeName("org.kde.kcalc", 7), QString("app-crystaldock-org.kde.kcalc-7.scope"));
++}
++
++void CommandUtilsTest::appScopeName_escapesId() {
++  QCOMPARE(appScopeName("libreoffice-writer", 7),
++           QString("app-crystaldock-libreoffice\\x2dwriter-7.scope"));
++  QCOMPARE(appScopeName(".a b/c", 7), QString("app-crystaldock-\\x2ea\\x20b\\x2fc-7.scope"));
++}
++
++void CommandUtilsTest::inOwnScope_wrapsCommand() {
++  QTemporaryDir runtimeDir;
++  QVERIFY(QDir(runtimeDir.path()).mkpath("systemd/private"));
++  qputenv("XDG_RUNTIME_DIR", runtimeDir.path().toUtf8());
++  if (QStandardPaths::findExecutable("systemd-run").isEmpty()) { QSKIP("no systemd-run"); }
++  const QStringList command{"sh", "-c", "a b"};
++  const QStringList wrapped = inOwnScope(command, "org.kde.kcalc");
++  QVERIFY(wrapped.first().endsWith("/systemd-run"));
++  QVERIFY(wrapped.contains("--scope"));
++  QCOMPARE(wrapped.mid(wrapped.size() - 4), QStringList({"--"}) + command);
++}
++
++void CommandUtilsTest::inOwnScope_missingProgramUnchanged() {
++  const QStringList command{"no-such-program-here", "x"};
++  QCOMPARE(inOwnScope(command, "x"), command);
++  QCOMPARE(inOwnScope({}, "x"), QStringList());
++}
++
++void CommandUtilsTest::inOwnScope_noUserSessionUnchanged() {
++  QTemporaryDir runtimeDir;
++  qputenv("XDG_RUNTIME_DIR", runtimeDir.path().toUtf8());
++  const QStringList command{"sh"};
++  QCOMPARE(inOwnScope(command, "x"), command);
++}
++
++}  // namespace crystaldock
++
++QTEST_GUILESS_MAIN(crystaldock::CommandUtilsTest)
++#include "command_utils_test.moc"
+diff --git a/src/view/application_menu.cc b/src/view/application_menu.cc
+index d7f91d7..5ecd631 100644
+--- a/src/view/application_menu.cc
++++ b/src/view/application_menu.cc
+@@ -283,7 +283,7 @@ void ApplicationMenu::addEntry(const ApplicationEntry &entry, QMenu *menu) {
+ 
+   QAction* action = menu->addAction(loadIcon(entry.icon), entry.name, this,
+                   [entry]() {
+-                    Program::launch(entry.command);
++                    Program::launch(entry.command, entry.appId);
+                   });
+   action->setData(entry.desktopFile);
+ }
+diff --git a/src/view/program.cc b/src/view/program.cc
+index 565761f..a1bc90a 100644
+--- a/src/view/program.cc
++++ b/src/view/program.cc
+@@ -31,6 +31,7 @@
+ #include "display/window_system.h"
+ 
+ #include "dock_panel.h"
++#include <utils/command_utils.h>
+ #include <utils/draw_utils.h>
+ 
+ namespace crystaldock {
+@@ -313,7 +314,7 @@ bool Program::shouldBeRemoved() {
+ void Program::launch() {
+   launching_ = true;
+   parent_->update();
+-  launch(command_);
++  launch(command_, appId_);
+   QTimer::singleShot(kLaunchingAcknowledgementDurationMs,
+                      [this] {
+                        launching_ = false; parent_->update();
+@@ -333,8 +334,8 @@ void Program::pinUnpin() {
+   parent_->updatePinnedStatus(appId_, pinned_);
+ }
+ 
+-void Program::launch(const QString& command) {
+-  QStringList list = QProcess::splitCommand(command);
++void Program::launch(const QString& command, const QString& appId) {
++  const QStringList list = inOwnScope(QProcess::splitCommand(command), appId);
+   QProcess process;
+   process.setProgram(list.at(0));
+   process.setArguments(list.mid(1));
+diff --git a/src/view/program.h b/src/view/program.h
+index 0b4470c..60acb09 100644
+--- a/src/view/program.h
++++ b/src/view/program.h
+@@ -108,7 +108,7 @@ class Program : public QObject, public IconBasedDockItem {
+   void pinUnpin();
+ 
+   void launch();
+-  static void launch(const QString& command);
++  static void launch(const QString& command, const QString& appId = QString());
+ 
+   void closeAllWindows();
+ 

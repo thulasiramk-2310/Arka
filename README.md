@@ -510,9 +510,11 @@ There is no single gatekeeper. These are three separate pieces.
 **The browser has a restricted view of the filesystem.** The wrapper hides your
 real home, except `~/Downloads` and its own profile folder
 `~/.local/share/arka-firefox` (bookmarks, logins, history and extensions are kept
-there), which the browser can read and write. "New window that forgets when
-closed" in Firefox's menu binds no profile folder, so that window keeps no
-bookmarks, logins or history (files it downloads still go to `~/Downloads`). It exposes a short list of system files plus the Wayland and audio sockets. Audio
+there) and its cache `~/.cache/arka-firefox`, which the browser can read and write. "New window that forgets when
+closed" in Firefox's menu binds neither folder, so that window keeps no
+bookmarks, logins or history (files it downloads still go to `~/Downloads`). The
+sandbox also gets one graphics card to draw with, unless it runs on NVIDIA's own
+driver. It exposes a short list of system files plus the Wayland and audio sockets. Audio
 access can include microphone recording. The host session D-Bus is hidden (see below for the file dialog). Our
 earlier isolation checks are in [PHASE4-SANDBOX.md](PHASE4-SANDBOX.md). Each
 release still needs to be tested again.

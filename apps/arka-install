@@ -11,7 +11,8 @@ Apps come from Flathub and install for your account only, so no password is need
 and nothing in the system image changes. The suggested list (/usr/share/arkaos/apps.json)
 is a selection by ArkaOS, not an audit: nobody here has reviewed these apps' code.
 APP is a name from that list or a Flathub id such as org.videolan.VLC; an id that
-isn't on the list needs --any. Exit codes: 0 installed, 3 you said no, anything else failed. Flatpak permissions limit what an app can reach;
+isn't on the list needs --any. With --yes, --progress prints "progress N" lines as it
+installs; the App Library uses it. Exit codes: 0 installed, 3 you said no, anything else failed. Flatpak permissions limit what an app can reach;
 they don't make an app safe.
 """
 
@@ -101,7 +102,8 @@ def parse_permissions(text):
         mode = mode or "rw"
         if path in FILES:
             what = FILES[path]
-            verb = "Read" if mode == "ro" else "Read and change"
+            # An app runs as you, and only an administrator can change the system's own files.
+            verb = "Read" if mode == "ro" or path.startswith("host-") else "Read and change"
             (wide if path in WIDE_FILES else narrow).append(f"{verb} {what}")
         elif path.startswith(("~", "/")):
             verb = "Read" if mode == "ro" else "Read and change"
@@ -146,6 +148,11 @@ def find(query, catalog):
         if app["id"].lower() == q or app["name"].lower() == q:
             return app
     return None
+
+
+def quiet():
+    """Flatpak shows how far it is only without --noninteractive. -y still answers its questions."""
+    return [] if sys.stdout.isatty() else ["--noninteractive"]
 
 
 def flatpak(*args, capture=False):
@@ -209,7 +216,80 @@ def cmd_install(args):
         if input(f"Install {app['name']}? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Nothing installed.")
             sys.exit(3)   # declined: not a failure, but not a success either
-    sys.exit(flatpak("install", "--user", "-y", "--noninteractive", REMOTE, app["id"])[0])
+    if "--progress" in args:
+        code = install_with_progress(app["id"])
+        if code is not None:
+            sys.exit(code)
+    sys.exit(flatpak("install", "--user", "-y", *quiet(), REMOTE, app["id"])[0])
+
+
+class Progress:
+    """How much of a whole install is done, over every part of it (the app, its runtime, ...),
+    each counted by its download size. Says each whole percent once, and never goes back."""
+
+    def __init__(self, sizes, say):
+        self.sizes = [max(s, 1) for s in sizes]
+        self.say = say
+        self.last = -1
+
+    def update(self, index, percent):
+        before = sum(self.sizes[:index])
+        now = int((before * 100 + self.sizes[index] * max(0, min(percent, 100))) / sum(self.sizes))
+        if now > self.last:
+            self.last = now
+            self.say(now)
+
+
+def install_with_progress(app_id):
+    """Install through Flatpak's own library, printing "progress N" lines (N is 0 to 100) for the
+    App Library. Returns the exit code, or None when the library isn't here to be used."""
+    try:
+        import gi
+        gi.require_version("Flatpak", "1.0")
+        from gi.repository import Flatpak, GLib
+    except (ImportError, ValueError):
+        return None
+    code, ref, err = flatpak("remote-info", "--user", "--show-ref", REMOTE, app_id, capture=True)
+    if code != 0:
+        die(f"couldn't read {app_id} on Flathub: " + (err.strip().splitlines() or ["unknown error"])[-1])
+    ops, progress = [], []
+
+    def ready(tx):
+        ops.extend(tx.get_operations())
+        progress.append(Progress([op.get_download_size() for op in ops],
+                                 lambda n: print(f"progress {n}", flush=True)))
+        return True
+
+    def place(op):
+        return next((i for i, o in enumerate(ops) if o.get_ref() == op.get_ref()), None)
+
+    def new_operation(_tx, op, status):
+        i = place(op)
+        if i is not None:
+            status.set_update_frequency(250)
+            status.connect("changed", lambda p: progress[0].update(i, p.get_progress()))
+
+    def operation_error(_tx, _op, error, details):
+        # The same as the flatpak command: a part the app can do without doesn't stop the install.
+        if details & Flatpak.TransactionErrorDetails.NON_FATAL:
+            print(f"Warning: {error.message}", file=sys.stderr)
+            return True
+        return False
+
+    try:
+        tx = Flatpak.Transaction.new_for_installation(Flatpak.Installation.new_user(None), None)
+        tx.set_no_interaction(True)
+        tx.add_default_dependency_sources()
+        tx.connect("ready", ready)
+        tx.connect("new-operation", new_operation)
+        tx.connect("operation-error", operation_error)
+        tx.connect("choose-remote-for-ref", lambda *_: 0)
+        tx.add_install(REMOTE, ref.strip(), None)
+        tx.run(None)
+    except GLib.Error as e:
+        print(f"error: {e.message}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_remove(args):

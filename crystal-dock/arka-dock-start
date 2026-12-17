@@ -53,4 +53,13 @@ if [ ! -f "$MARK" ]; then
     done
     mkdir -p "$HOME/.config/crystal-dock" && : > "$MARK"
 fi
+# The dock used to show the windows of every desktop on all of them, so a click on desktop 2
+# jumped to the app's window on desktop 1. An account that never chose gets the new default;
+# a choice made in the dock's Task Manager Settings is kept.
+for d in KDE generic; do
+    f=$HOME/.config/crystal-dock/$d/appearance.conf
+    [ -f "$f" ] || continue
+    [ -n "$(kreadconfig6 --file "$f" --group TaskManager --key currentDesktopTasksOnly)" ] ||
+        kwriteconfig6 --file "$f" --group TaskManager --key currentDesktopTasksOnly true
+done
 exec /usr/bin/crystal-dock

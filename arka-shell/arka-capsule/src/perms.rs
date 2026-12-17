@@ -86,7 +86,8 @@ pub fn parse(text: &str) -> Vec<Reach> {
     let mut files = false;
     for f in get(&secs, "Context", "filesystems") {
         let (path, mode) = f.split_once(':').unwrap_or((f, "rw"));
-        let verb = if mode == "ro" { "Read" } else { "Read and change" };
+        // An app runs as you, and only an administrator can change the system's own files.
+        let verb = if mode == "ro" || path.starts_with("host-") { "Read" } else { "Read and change" };
         if let Some((_, what)) = FILES.iter().find(|(k, _)| *k == path) {
             files = true;
             push(Reach { text: format!("{verb} {what}"), wide: WIDE_FILES.contains(&path), icon: "folder" });
@@ -142,6 +143,8 @@ mod tests {
         assert_eq!(r[0], Reach { text: "Read your whole home folder".into(), wide: true, icon: "folder" });
         assert!(r.iter().any(|x| x.text == "Read and change your Downloads folder" && !x.wide));
         assert!(r.iter().any(|x| x.text == "Read and change the folder ~/Games"));
+        let r = parse("[Context]\nfilesystems=host-etc;\n");
+        assert!(r.iter().any(|x| x.text == "Read the system's settings in /etc" && x.wide));
         assert!(!r.iter().any(|x| x.text.contains("all your files")));
         assert!(!r.iter().any(|x| x.text.starts_with("Your files: only")));
     }
