@@ -641,7 +641,10 @@ RUN test -f /etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop && \
 # anything is installed. Other registries keep Fedora's default policy.
 COPY cosign.pub /etc/pki/containers/arka.pub
 COPY containers/arka.yaml /etc/containers/registries.d/arka.yaml
-RUN python3 -c 'import json; p="/etc/containers/policy.json"; c=json.load(open(p)); \
+# Fedora 46 moves the default policy to /usr/share/containers; a file in
+# /etc still overrides it, so start from whichever one the release ships.
+RUN python3 -c 'import json, os; p="/etc/containers/policy.json"; \
+s=p if os.path.exists(p) else "/usr/share/containers/policy.json"; c=json.load(open(s)); \
 c.setdefault("transports", {}).setdefault("docker", {})["ghcr.io/thulasiramk-2310/arka"] = \
 [{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/arka.pub", "signedIdentity": {"type": "matchRepository"}}]; \
 json.dump(c, open(p, "w"), indent=4)'
