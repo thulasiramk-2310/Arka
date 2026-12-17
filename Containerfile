@@ -635,6 +635,13 @@ RUN test -f /etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop && \
     echo 'Hidden=true' >> /etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop && \
     printf '[Show]\nkdeconnectfileitemaction=false\n' > /etc/xdg/kservicemenurc
 
+# KDE Online Accounts: its background module starts the sign-on service at
+# login, which asks KDE Wallet for a wallet. With automatic login no password
+# opens the wallet, so a "create a new wallet" window popped up about 40 s after
+# login (seen in a VM, 17 Dec 2026). The module stays installed; it is only off
+# at login. Background Services in KDE settings can turn it back on.
+RUN printf '[Module-kded_accounts]\nautoload=false\n' > /etc/xdg/kded5rc
+
 # Updates come from ghcr.io/thulasiramk-2310/arka, built and signed by the
 # Image workflow. Only images signed with the ArkaOS key are accepted from
 # there; a pull of an unsigned or differently signed image fails before
