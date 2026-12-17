@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Paste from clipboard history
+Comment=Pastes the item picked in the clipboard history
+Exec=/usr/libexec/arka-paste
+NoDisplay=true
+X-KDE-Wayland-Interfaces=org_kde_kwin_fake_input,ext_data_control_manager_v1

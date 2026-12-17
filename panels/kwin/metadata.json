@@ -3,10 +3,7 @@
     "KPlugin": {
         "Authors": [
             {
-                "Name": "Thulasi Ram K"
-            },
-            {
-                "Name": "ArkaOS contributors"
+                "Name": "ArkaOS"
             }
         ],
         "Description": "Adds the ArkaOS top bar to a screen when it is connected",

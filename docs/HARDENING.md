@@ -55,6 +55,9 @@ transactional first-run flow remains future work.
   scope, including split-DNS links. This checks system-resolver policy; it does
   not prove reachability, query success, application-specific DNS or DNS uptime.
   Conflicting VPN settings stay unconfirmed without overwriting the VPN.
+  Separately, arkad tries one test lookup (see NETWORK-TRAFFIC.md) and shows
+  encrypted DNS as needing attention when it fails. A lookup that succeeds does
+  not show that other names resolve.
 - MAC status compares active physical-interface addresses with their permanent
   addresses through NetworkManager. A changed locally administered address and
   the configured default are required. Existing connections are not disconnected
@@ -82,7 +85,7 @@ transactional first-run flow remains future work.
   inputs, use private file permissions and serialize writers; approved intent
   is synced before a write runs. The local hash chain is not tamper-proof.
 - Image builds use Rust lockfiles, preserve distribution password policy and
-  generate the UKI after the final initramfs. Fedora 44 is the candidate build
+  generate the initramfs after the final kernel is in place. Fedora 44 is the candidate build
   baseline. See [the migration and hardware gates](RELEASE-VALIDATION.md).
 - New-user defaults turn off optional heavy window effects and file indexing.
   The image includes Fedora's zram defaults. Core desktop and privacy services

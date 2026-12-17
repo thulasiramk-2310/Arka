@@ -33,6 +33,11 @@ fn build_ui(app: &adw::Application) {
     row .subtitle { opacity: 0.8; }
     /* The chosen Light/Dark and Green/Blue: the accent fill, not a grey that read about 2:1 against its neighbour. */
     .linked > button:checked { background-color: @accent_bg_color; color: @accent_fg_color; }
+    .wp-tile { padding: 4px; background: none; box-shadow: none; font-weight: normal; }
+    .wp-tile .wp-frame { border-radius: 8px; padding: 2px; border: 2px solid transparent; }
+    .wp-tile:hover .wp-frame { border-color: alpha(currentColor, 0.25); }
+    .wp-tile.chosen .wp-frame { border-color: @accent; }
+    .wp-pic { border-radius: 6px; background: alpha(currentColor, 0.08); }
     ");
     gtk4::style_context_add_provider_for_display(
         &gtk4::gdk::Display::default().expect("display"),
@@ -143,6 +148,22 @@ fn build_ui(app: &adw::Application) {
     arka_shell_common::theme::preview_shot(&window);
 }
 
+// ── Loading ─────────────────────────────────────────────────────────────────
+
+/// What a row says until its current value has been read.
+const CHECKING: &str = "Checking…";
+
+/// Runs `read` on a worker thread and hands the answer to `show` on the main
+/// thread. Everything that starts a process goes through here, so the window
+/// opens and answers clicks while the commands run.
+fn load<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static, show: impl FnOnce(T) + 'static) {
+    glib::spawn_future_local(async move {
+        if let Ok(value) = gtk4::gio::spawn_blocking(read).await {
+            show(value);
+        }
+    });
+}
+
 // ── Pages ───────────────────────────────────────────────────────────────────
 
 fn page_general() -> gtk4::Widget {
@@ -183,10 +204,12 @@ fn page_general() -> gtk4::Widget {
 
     let host_row = adw::ActionRow::new();
     host_row.set_title("Computer name");
-    let hostname = Command::new("hostname").output()
-        .ok().and_then(|o| String::from_utf8(o.stdout).ok())
-        .unwrap_or_else(|| "arka".into());
-    host_row.set_subtitle(hostname.trim());
+    host_row.set_subtitle(CHECKING);
+    let row = host_row.clone();
+    load(
+        || Command::new("hostname").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()),
+        move |name| row.set_subtitle(name.as_deref().unwrap_or("arka").trim()),
+    );
     about_group.add(&host_row);
 
     b.append(&group);
@@ -211,6 +234,17 @@ fn default_wallpaper(look: &str, accent: &str) -> String {
     format!("/usr/share/arka/wallpapers/default-{look}{tail}.png")
 }
 
+/// The wallpaper picked here: a file, PEAKS, or empty for the ArkaOS one that follows look and accent.
+fn recorded_wallpaper() -> String {
+    let p = gtk4::glib::user_config_dir().join("arkaos").join("wallpaper");
+    let r = std::fs::read_to_string(p).unwrap_or_default();
+    let r = r.trim();
+    if r.starts_with("/usr/share/arka/wallpapers/default") { String::new() } else { r.to_string() }
+}
+
+/// What is recorded when the Peaks that change through the day are picked by hand: no file name,
+/// so arka-apply-look and arka-wallpaper leave the choice alone when the look or accent changes.
+const PEAKS: &str = "peaks";
 const PEAKS_LABEL: &str = "ArkaOS Peaks, lit for the time of day (sunrise and sunset estimated from your time zone)";
 
 /// What Settings shows for the ArkaOS wallpaper: the dynamic Peaks with the green accent when the plugin is installed, otherwise the image path as before.
@@ -228,15 +262,10 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     let group = adw::PreferencesGroup::new();
     group.set_title("Wallpaper");
 
-    // Read current/custom wallpaper path
-    let saved_wp = gtk4::glib::user_config_dir()
-        .join("arkaos").join("wallpaper");
-    let recorded = std::fs::read_to_string(&saved_wp).unwrap_or_default();
-    let recorded = recorded.trim();
-    let current_path = if recorded.is_empty() || recorded.starts_with("/usr/share/arka/wallpapers/default") {
-        default_wallpaper_label(current_look(), current_accent())
-    } else {
-        recorded.to_string()
+    let current_path = match recorded_wallpaper().as_str() {
+        "" => default_wallpaper_label(current_look(), current_accent()),
+        PEAKS => PEAKS_LABEL.to_string(),
+        file => wallpaper_label(file),
     };
 
     let wp_row = adw::ActionRow::new();
@@ -248,10 +277,9 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     group.add(&wp_row);
 
     let custom_row = adw::ActionRow::new();
-    custom_row.set_title("Choose a wallpaper");
+    custom_row.set_title("Use your own picture");
     custom_row.set_subtitle("Pick any image from your files.");
     let choose_btn = gtk4::Button::with_label("Browse…");
-    choose_btn.add_css_class("suggested-action");
     choose_btn.add_css_class("pill");
     choose_btn.set_valign(gtk4::Align::Center);
     custom_row.add_suffix(&choose_btn);
@@ -265,6 +293,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     reset_btn.set_valign(gtk4::Align::Center);
     reset_row.add_suffix(&reset_btn);
     group.add(&reset_row);
+    let gallery = wallpaper_gallery(&wp_row);
 
     let theme_group = adw::PreferencesGroup::new();
     theme_group.set_title("Look");
@@ -320,8 +349,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                     if current_accent() == "blue" { bb.set_active(true) } else { gb.set_active(true) }
                     return;
                 }
-                let custom = std::fs::read_to_string(gtk4::glib::user_config_dir().join("arkaos").join("wallpaper")).unwrap_or_default();
-                if custom.is_empty() || custom.starts_with("/usr/share/arka/wallpapers/default") {
+                if recorded_wallpaper().is_empty() {
                     wp.set_subtitle(&default_wallpaper_label(look, accent));
                 }
             });
@@ -345,8 +373,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                     return;
                 }
                 // Show the wallpaper that is now in use (unless the user picked their own).
-                let custom = std::fs::read_to_string(gtk4::glib::user_config_dir().join("arkaos").join("wallpaper")).unwrap_or_default();
-                if custom.is_empty() || custom.starts_with("/usr/share/arka/wallpapers/default") {
+                if recorded_wallpaper().is_empty() {
                     wp.set_subtitle(&default_wallpaper_label(look, current_accent()));
                 }
             });
@@ -392,19 +419,33 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     motion_group.set_title("Motion");
     let motion_row = adw::SwitchRow::new();
     motion_row.set_title("Reduce motion");
-    motion_row.set_subtitle("Turns off most window, menu and desktop animations.");
-    motion_row.set_active(motion_reduced());
-    motion_row.connect_active_notify(|row| {
+    motion_row.set_subtitle(CHECKING);
+    motion_row.set_sensitive(false);
+    // What the switch last showed, so a value set from here isn't mistaken for a click.
+    let motion_shown = std::rc::Rc::new(std::cell::Cell::new(false));
+    {
+        let (row, shown) = (motion_row.clone(), motion_shown.clone());
+        load(motion_reduced, move |now| {
+            shown.set(now);
+            row.set_active(now);
+            row.set_sensitive(true);
+            row.set_subtitle("Turns off most window, menu and desktop animations.");
+        });
+    }
+    motion_row.connect_active_notify(move |row| {
         let want = row.is_active();
-        if want == motion_reduced() {
-            return; // the change made below, shown back to the switch
+        if want == motion_shown.get() {
+            return;
         }
-        let row = row.clone();
+        let (row, shown) = (row.clone(), motion_shown.clone());
         row.set_sensitive(false);
         glib::spawn_future_local(async move {
-            let ok = gtk4::gio::spawn_blocking(move || set_motion_reduced(want)).await.unwrap_or(false);
+            let (ok, now) = gtk4::gio::spawn_blocking(move || {
+                (set_motion_reduced(want), motion_reduced())
+            }).await.unwrap_or((false, !want));
             // The switch shows what is now set, not what was asked.
-            row.set_active(motion_reduced());
+            shown.set(now);
+            row.set_active(now);
             row.set_sensitive(true);
             row.set_subtitle(if ok {
                 "Turns off most window, menu and desktop animations."
@@ -421,18 +462,31 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     night_group.set_title("Night light");
     let night_row = adw::SwitchRow::new();
     night_row.set_title("Warmer colours in the evening");
-    night_row.set_subtitle(NIGHT_SUBTITLE);
-    night_row.set_active(night_light_on());
-    night_row.connect_active_notify(|row| {
+    night_row.set_subtitle(CHECKING);
+    night_row.set_sensitive(false);
+    let night_shown = std::rc::Rc::new(std::cell::Cell::new(false));
+    {
+        let (row, shown) = (night_row.clone(), night_shown.clone());
+        load(night_light_on, move |now| {
+            shown.set(now);
+            row.set_active(now);
+            row.set_sensitive(true);
+            row.set_subtitle(NIGHT_SUBTITLE);
+        });
+    }
+    night_row.connect_active_notify(move |row| {
         let want = row.is_active();
-        if want == night_light_on() {
-            return; // the change made below, shown back to the switch
+        if want == night_shown.get() {
+            return;
         }
-        let row = row.clone();
+        let (row, shown) = (row.clone(), night_shown.clone());
         row.set_sensitive(false);
         glib::spawn_future_local(async move {
-            let ok = gtk4::gio::spawn_blocking(move || set_night_light(want)).await.unwrap_or(false);
-            row.set_active(night_light_on());
+            let (ok, now) = gtk4::gio::spawn_blocking(move || {
+                (set_night_light(want), night_light_on())
+            }).await.unwrap_or((false, !want));
+            shown.set(now);
+            row.set_active(now);
             row.set_sensitive(true);
             row.set_subtitle(if ok { NIGHT_SUBTITLE } else { "Couldn't change this. Try System Settings > Night Light." });
         });
@@ -501,7 +555,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     // Wallpaper, night light and the dock are set through Plasma, KWin and Crystal Dock. On
     // another desktop (ArkaWM) those rows would change nothing, so they are left out.
     let plasma = on_plasma();
-    for only_plasma in [&night_group, &dock_group, &group] {
+    for only_plasma in [&night_group, &dock_group, &group, &gallery] {
         only_plasma.set_visible(plasma);
     }
     if !plasma {
@@ -511,10 +565,11 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
         b.append(&elsewhere);
     }
     b.append(&theme_group);
+    b.append(&gallery);
+    b.append(&group);
     b.append(&motion_group);
     b.append(&night_group);
     b.append(&dock_group);
-    b.append(&group);
     b.upcast()
 }
 
@@ -663,11 +718,18 @@ fn page_internet() -> gtk4::Widget {
     // NetworkManager's check for sign-in pages. Changing it needs an administrator password (pkexec).
     let check_row = adw::SwitchRow::new();
     check_row.set_title(CONNECTIVITY_TITLE);
-    let (check_available, check_now) = connectivity_state();
-    let check_shown = std::rc::Rc::new(std::cell::Cell::new(check_now));
-    check_row.set_subtitle(connectivity_subtitle(check_available, SwitchResult::Shown(check_now)));
-    check_row.set_active(check_now);
-    check_row.set_sensitive(check_available);
+    check_row.set_subtitle(CHECKING);
+    check_row.set_sensitive(false);
+    let check_shown = std::rc::Rc::new(std::cell::Cell::new(false));
+    {
+        let (row, shown) = (check_row.clone(), check_shown.clone());
+        load(connectivity_state, move |(available, now)| {
+            shown.set(now);
+            row.set_active(now);
+            row.set_sensitive(available);
+            row.set_subtitle(connectivity_subtitle(available, SwitchResult::Shown(now)));
+        });
+    }
     check_row.connect_active_notify(move |row| {
         let want = row.is_active();
         if want == check_shown.get() {
@@ -707,19 +769,31 @@ fn page_internet() -> gtk4::Widget {
     phone_group.set_title("Phone and other devices");
     let phone_row = adw::SwitchRow::new();
     phone_row.set_title("Link with your phone (KDE Connect)");
-    phone_row.set_subtitle(phone_subtitle(kdeconnect_running()));
-    phone_row.set_active(kdeconnect_running());
-    phone_row.connect_active_notify(|row| {
+    phone_row.set_subtitle(CHECKING);
+    phone_row.set_sensitive(false);
+    let phone_shown = std::rc::Rc::new(std::cell::Cell::new(false));
+    {
+        let (row, shown) = (phone_row.clone(), phone_shown.clone());
+        load(kdeconnect_running, move |now| {
+            shown.set(now);
+            row.set_active(now);
+            row.set_sensitive(true);
+            row.set_subtitle(phone_subtitle(now));
+        });
+    }
+    phone_row.connect_active_notify(move |row| {
         let want = row.is_active();
-        if want == kdeconnect_running() {
+        if want == phone_shown.get() {
             return; // the result of a change made below, shown back to the switch
         }
-        let row = row.clone();
+        let (row, shown) = (row.clone(), phone_shown.clone());
         row.set_sensitive(false);
         glib::spawn_future_local(async move {
-            let ok = gtk4::gio::spawn_blocking(move || set_kdeconnect(want)).await.unwrap_or(false);
+            let (ok, now) = gtk4::gio::spawn_blocking(move || {
+                (set_kdeconnect(want), kdeconnect_running())
+            }).await.unwrap_or((false, !want));
             // The switch shows what is running now, not what was asked.
-            let now = kdeconnect_running();
+            shown.set(now);
             row.set_active(now);
             row.set_sensitive(true);
             row.set_subtitle(if ok { phone_subtitle(now) } else { "Couldn't change this. Open the KDE Connect app instead." });
@@ -731,11 +805,19 @@ fn page_internet() -> gtk4::Widget {
     // needs an administrator password (pkexec); the switch always shows what is actually set.
     let mdns_row = adw::SwitchRow::new();
     mdns_row.set_title(MDNS_TITLE);
-    let mdns_now = mdns_enabled();
+    mdns_row.set_subtitle(CHECKING);
+    mdns_row.set_sensitive(false);
     // What the switch last showed, so a change made below isn't mistaken for a click.
-    let shown = std::rc::Rc::new(std::cell::Cell::new(mdns_now));
-    mdns_row.set_subtitle(mdns_subtitle(SwitchResult::Shown(mdns_now)));
-    mdns_row.set_active(mdns_now);
+    let shown = std::rc::Rc::new(std::cell::Cell::new(false));
+    {
+        let (row, shown) = (mdns_row.clone(), shown.clone());
+        load(mdns_enabled, move |now| {
+            shown.set(now);
+            row.set_active(now);
+            row.set_sensitive(true);
+            row.set_subtitle(mdns_subtitle(SwitchResult::Shown(now)));
+        });
+    }
     mdns_row.connect_active_notify(move |row| {
         let want = row.is_active();
         if want == shown.get() {
@@ -1014,13 +1096,18 @@ fn page_developer() -> gtk4::Widget {
     let id_group = adw::PreferencesGroup::new();
     id_group.set_title("Name and email for commits");
     id_group.set_description(Some("VARA and Git put these on every commit you make."));
-    let (name, email) = current_identity();
     let name_row = adw::EntryRow::new();
     name_row.set_title("Name");
-    name_row.set_text(&name);
     let email_row = adw::EntryRow::new();
     email_row.set_title("Email");
-    email_row.set_text(&email);
+    {
+        let (n, e) = (name_row.clone(), email_row.clone());
+        // A box the user already typed in keeps what they typed.
+        load(current_identity, move |(name, email)| {
+            if n.text().is_empty() { n.set_text(&name); }
+            if e.text().is_empty() { e.set_text(&email); }
+        });
+    }
     let save_row = adw::ActionRow::new();
     save_row.set_title("Save for VARA and Git");
     let save = gtk4::Button::with_label("Save");
@@ -1070,7 +1157,9 @@ fn page_developer() -> gtk4::Widget {
     let hub_row = adw::SwitchRow::new();
     hub_row.set_title("Run the VARA Hub");
     hub_row.set_subtitle(HUB_URL);
-    hub_row.set_active(run_ok("systemctl", &["--user", "is-enabled", "--quiet", "vara-hub.service"]));
+    hub_row.set_sensitive(false);
+    // What the switch last showed, so a value set from here isn't mistaken for a click.
+    let hub_shown = std::rc::Rc::new(std::cell::Cell::new(false));
     let pass_row = adw::PasswordEntryRow::new();
     pass_row.set_title("Choose a Hub password (8 characters or more), then press Enter");
     pass_row.set_show_apply_button(true);
@@ -1080,26 +1169,38 @@ fn page_developer() -> gtk4::Widget {
     open_row.set_subtitle("Sign in with your username and Hub password.");
     open_row.set_activatable(true);
     open_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
-    open_row.set_sensitive(hub_row.is_active());
+    open_row.set_sensitive(false);
+    {
+        let (row, open_row, shown) = (hub_row.clone(), open_row.clone(), hub_shown.clone());
+        load(
+            || run_ok("systemctl", &["--user", "is-enabled", "--quiet", "vara-hub.service"]),
+            move |on| {
+                shown.set(on);
+                row.set_active(on);
+                row.set_sensitive(true);
+                open_row.set_sensitive(on);
+            },
+        );
+    }
     open_row.connect_activated(|_| { let _ = Command::new("xdg-open").arg(HUB_URL).spawn(); });
 
     // Start or stop the service; the switch shows the result, not the wish.
     let set_hub: std::rc::Rc<dyn Fn(bool)> = {
-        let (hub_row, open_row) = (hub_row.clone(), open_row.clone());
+        let (hub_row, open_row, shown) = (hub_row.clone(), open_row.clone(), hub_shown.clone());
         std::rc::Rc::new(move |on: bool| {
-            let (hub_row, open_row) = (hub_row.clone(), open_row.clone());
+            let (hub_row, open_row, shown) = (hub_row.clone(), open_row.clone(), shown.clone());
             glib::spawn_future_local(async move {
-                let ok = gtk4::gio::spawn_blocking(move || {
+                let (ok, now) = gtk4::gio::spawn_blocking(move || {
                     let verb = if on { "enable" } else { "disable" };
                     let ok = run_ok("systemctl", &["--user", verb, "--now", "vara-hub.service"]);
                     if on && !run_ok("systemctl", &["--user", "is-active", "--quiet", "vara-hub.service"]) {
                         // Enabled but not running: undo, so the switch and the unit agree.
                         run_ok("systemctl", &["--user", "disable", "--now", "vara-hub.service"]);
-                        return false;
+                        return (false, false);
                     }
-                    ok
-                }).await.unwrap_or(false);
-                let now = run_ok("systemctl", &["--user", "is-active", "--quiet", "vara-hub.service"]);
+                    (ok, run_ok("systemctl", &["--user", "is-active", "--quiet", "vara-hub.service"]))
+                }).await.unwrap_or((false, !on));
+                shown.set(now);
                 hub_row.set_active(now);
                 open_row.set_sensitive(now);
                 hub_row.set_subtitle(if ok { HUB_URL } else if on { "The Hub could not start." } else { "The Hub could not stop." });
@@ -1110,8 +1211,7 @@ fn page_developer() -> gtk4::Widget {
         let (pass_row, set_hub) = (pass_row.clone(), set_hub.clone());
         hub_row.connect_active_notify(move |row| {
             let has_account = std::fs::read_dir(hub_dir("accounts")).map(|mut d| d.next().is_some()).unwrap_or(false);
-            let enabled = run_ok("systemctl", &["--user", "is-enabled", "--quiet", "vara-hub.service"]);
-            if row.is_active() == enabled {
+            if row.is_active() == hub_shown.get() {
                 return; // a state change made by set_hub itself
             }
             if row.is_active() && !has_account {
@@ -1121,6 +1221,7 @@ fn page_developer() -> gtk4::Widget {
                 pass_row.grab_focus();
                 return;
             }
+            hub_shown.set(row.is_active());
             set_hub(row.is_active());
         });
     }
@@ -1274,6 +1375,180 @@ fn reset_wallpaper(row: adw::ActionRow) {
     });
 }
 
+/// A wallpaper in the list: its name, what picking it records, and the pictures that show it.
+#[derive(Clone, Debug, PartialEq)]
+struct Wall {
+    name: String,
+    pick: String,
+    shows: Vec<String>,
+}
+
+/// ArkaOS's own wallpapers in `dir`: the Peaks that change through the day (when `through_day`:
+/// its Plasma plugin is here), its four pictures, then the others by name.
+fn arka_wallpapers(dir: &std::path::Path, through_day: bool) -> Vec<Wall> {
+    const MOODS: [&str; 4] = ["Morning", "Day", "Evening", "Night"];
+    let picture = |id: &str| -> Option<String> {
+        let files = std::fs::read_dir(dir.join(id).join("contents/images")).ok()?;
+        files.flatten().map(|f| f.path())
+            .find(|p| p.extension().is_some_and(|e| e == "jpg" || e == "png"))
+            .map(|p| p.to_string_lossy().into_owned())
+    };
+    let mut walls = Vec::new();
+    let moods: Vec<Wall> = MOODS.iter()
+        .filter_map(|m| picture(&format!("ArkaOS-Peaks-{m}")).map(|p| Wall { name: format!("Peaks, {}", m.to_lowercase()), pick: p.clone(), shows: vec![p] }))
+        .collect();
+    if through_day && moods.len() == MOODS.len() && dir.join("ArkaOS-Peaks/contents/images/dynamic.avif").exists() {
+        walls.push(Wall {
+            name: "Peaks, through the day".into(),
+            pick: PEAKS.into(),
+            shows: moods.iter().flat_map(|w| w.shows.clone()).collect(),
+        });
+    }
+    walls.extend(moods);
+    let mut rest: Vec<Wall> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|id| id.starts_with("Arka") && !id.starts_with("ArkaOS-Peaks"))
+        .filter_map(|id| {
+            let p = picture(&id)?;
+            let name = id.trim_start_matches("Arka-").replace('-', " ");
+            Some(Wall { name, pick: p.clone(), shows: vec![p] })
+        })
+        .collect();
+    rest.sort_by(|a, b| a.name.cmp(&b.name));
+    walls.extend(rest);
+    walls
+}
+
+/// What a picked file is called: the name in the list for ArkaOS's own, the path for yours.
+fn wallpaper_label(path: &str) -> String {
+    arka_wallpapers(std::path::Path::new("/usr/share/wallpapers"), false).into_iter()
+        .find(|w| w.pick == path)
+        .map_or_else(|| path.to_string(), |w| w.name)
+}
+
+/// A small copy of a picture, as RGB(A) bytes: width, height, row length, has alpha, bytes.
+fn small_picture(path: &str, width: i32) -> Option<(i32, i32, i32, bool, Vec<u8>)> {
+    let p = gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, width, -1, true).ok()?;
+    Some((p.width(), p.height(), p.rowstride(), p.has_alpha(), p.read_pixel_bytes().to_vec()))
+}
+
+const TILE: (i32, i32) = (168, 95);
+
+/// The wallpapers that come with ArkaOS, as pictures to click.
+fn wallpaper_gallery(row: &adw::ActionRow) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    group.set_title("ArkaOS wallpapers");
+    let flow = gtk4::FlowBox::new();
+    flow.set_selection_mode(gtk4::SelectionMode::None);
+    flow.set_homogeneous(true);
+    flow.set_min_children_per_line(2);
+    flow.set_max_children_per_line(6);
+    flow.set_column_spacing(4);
+    flow.set_row_spacing(4);
+    group.add(&flow);
+
+    let through_day = std::path::Path::new("/usr/share/plasma/wallpapers/com.github.zzag.dynamic").is_dir();
+    let dir = std::env::var("ARKA_WALLPAPERS").unwrap_or_else(|_| "/usr/share/wallpapers".into());
+    let walls = arka_wallpapers(std::path::Path::new(&dir), through_day || std::env::var_os("ARKA_WALLPAPERS").is_some());
+    if walls.is_empty() {
+        flow.set_visible(false);
+        group.set_description(Some("None found on this computer."));
+        return group;
+    }
+    let tiles: std::rc::Rc<Vec<(String, gtk4::Button)>> =
+        std::rc::Rc::new(walls.iter().map(|w| (w.pick.clone(), gtk4::Button::new())).collect());
+    // The ring goes by the row below it, so a picture from your files or a reset moves it too.
+    let mark = {
+        let tiles = tiles.clone();
+        move || {
+            let mut now = recorded_wallpaper();
+            if now.is_empty() && current_accent() != "blue" {
+                now = PEAKS.into();
+            }
+            for (pick, b) in tiles.iter() {
+                let on = *pick == now;
+                if on { b.add_css_class("chosen") } else { b.remove_css_class("chosen") }
+                b.update_state(&[gtk4::accessible::State::Selected(Some(on))]);
+            }
+        }
+    };
+    let mut pictures = Vec::new();
+    for (w, (_, b)) in walls.iter().zip(tiles.iter()) {
+        // The one that changes is shown as strips of all its pictures side by side.
+        let strips = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        strips.set_homogeneous(true);
+        strips.set_overflow(gtk4::Overflow::Hidden);
+        strips.add_css_class("wp-pic");
+        strips.set_size_request(TILE.0, TILE.1);
+        for path in &w.shows {
+            let p = gtk4::Picture::new();
+            p.set_content_fit(gtk4::ContentFit::Cover);
+            p.set_can_shrink(true);
+            p.set_size_request(TILE.0 / w.shows.len() as i32, TILE.1);
+            strips.append(&p);
+            pictures.push((path.clone(), p));
+        }
+        let frame = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        frame.add_css_class("wp-frame");
+        frame.set_halign(gtk4::Align::Center);
+        // A loaded picture asks for its own width; four side by side would make this tile wider.
+        frame.append(&adw::Clamp::builder().maximum_size(TILE.0).tightening_threshold(TILE.0).child(&strips).build());
+        let name = gtk4::Label::new(Some(&w.name));
+        name.add_css_class("caption");
+        name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        col.append(&frame);
+        col.append(&name);
+        b.set_child(Some(&col));
+        b.add_css_class("flat");
+        b.add_css_class("wp-tile");
+        b.set_tooltip_text(Some(&w.name));
+        let (pick, row) = (w.pick.clone(), row.clone());
+        b.connect_clicked(move |_| {
+            if pick == PEAKS { apply_peaks(row.clone()) } else { apply_wallpaper(pick.clone(), row.clone()) }
+        });
+        flow.append(b);
+    }
+    mark();
+    row.connect_subtitle_notify(move |_| mark());
+
+    // One at a time and off the main thread: they are full-size pictures.
+    glib::spawn_future_local(async move {
+        for (path, p) in pictures {
+            let scale = p.scale_factor();
+            let small = gtk4::gio::spawn_blocking(move || small_picture(&path, TILE.0 * scale)).await.ok().flatten();
+            if let Some((w, h, stride, alpha, bytes)) = small {
+                let format = if alpha { gtk4::gdk::MemoryFormat::R8g8b8a8 } else { gtk4::gdk::MemoryFormat::R8g8b8 };
+                let t = gtk4::gdk::MemoryTexture::new(w, h, format, &glib::Bytes::from_owned(bytes), stride as usize);
+                p.set_paintable(Some(&t));
+            }
+        }
+    });
+    group
+}
+
+/// Set the Peaks that change through the day, whatever the accent, and remember it as a choice.
+fn apply_peaks(row: adw::ActionRow) {
+    glib::spawn_future_local(async move {
+        let look = current_look();
+        let ok = gtk4::gio::spawn_blocking(move || {
+            Command::new("timeout")
+                .args(["30", "/usr/libexec/arka-wallpaper", "apply", "--force", "green", look])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        }).await.unwrap_or(false);
+        if ok {
+            let conf = gtk4::glib::user_config_dir().join("arkaos");
+            let _ = std::fs::create_dir_all(&conf);
+            let _ = std::fs::write(conf.join("wallpaper"), PEAKS);
+            row.set_subtitle(PEAKS_LABEL);
+        } else {
+            row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
+        }
+    });
+}
+
 fn apply_wallpaper(path: String, row: adw::ActionRow) {
     glib::spawn_future_local(async move {
         let selected = path.clone();
@@ -1284,7 +1559,7 @@ fn apply_wallpaper(path: String, row: adw::ActionRow) {
             let conf = gtk4::glib::user_config_dir().join("arkaos");
             let _ = std::fs::create_dir_all(&conf);
             let _ = std::fs::write(conf.join("wallpaper"), &path);
-            row.set_subtitle(&path);
+            row.set_subtitle(&wallpaper_label(&path));
         } else {
             row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
         }
@@ -1430,5 +1705,37 @@ mod mdns_tests {
                 assert!(!text.to_lowercase().contains(word), "{word} in {text}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod wallpaper_tests {
+    use super::{arka_wallpapers, PEAKS};
+
+    #[test]
+    fn the_changing_one_comes_first_and_needs_its_plugin() {
+        let dir = std::env::temp_dir().join(format!("arka-walls-{}", std::process::id()));
+        let add = |id: &str, file: &str| {
+            let d = dir.join(id).join("contents/images");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(file), "x").unwrap();
+        };
+        for m in ["Night", "Morning", "Day", "Evening"] {
+            add(&format!("ArkaOS-Peaks-{m}"), "3840x2160.jpg");
+        }
+        add("ArkaOS-Peaks", "dynamic.avif");
+        add("Arka-Lake-Dusk", "2880x1620.jpg");
+        add("ArkaOS-Dark", "3840x2160.png");
+        add("Next", "1920x1080.png");
+
+        let names = |through| arka_wallpapers(&dir, through).into_iter().map(|w| w.name).collect::<Vec<_>>();
+        let walls = arka_wallpapers(&dir, true);
+        assert_eq!(walls[0].pick, PEAKS);
+        assert_eq!(walls[0].shows.len(), 4);
+        assert!(walls[1].pick.ends_with("ArkaOS-Peaks-Morning/contents/images/3840x2160.jpg"));
+        assert_eq!(names(true), ["Peaks, through the day", "Peaks, morning", "Peaks, day", "Peaks, evening", "Peaks, night", "ArkaOS Dark", "Lake Dusk"]);
+        assert_eq!(names(false)[0], "Peaks, morning");
+        assert!(arka_wallpapers(&dir.join("none"), true).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -160,8 +160,8 @@ impl SettingRow {
             Row::Stale => ("Not recently checked", None),
             Row::OffHere => ("Off on this network", Some("warn")),
             Row::Paused => ("Paused for sign-in", Some("warn")),
-            // Encrypted DNS is set up but its server can't be reached here. The
-            // note under the list says so, and Re-apply cannot change a network.
+            // Encrypted DNS is set up but a test lookup failed here. The note
+            // under the list says so, and Re-apply cannot change a network.
             Row::Blocked => ("Needs attention", Some("warn")),
         };
         self.state.set_text(text);
@@ -947,16 +947,14 @@ mod presentation_tests {
     }
 }
 
-/// How arkad's DNS status is shown in the list. A server that can't be reached
-/// needs attention; no lookups and no server connection means it can't be checked, so
-/// it is unavailable and not counted as in place.
+/// How arkad's DNS status is shown in the list. A failed test lookup needs
+/// attention, whether or not the server accepts a connection.
 fn dns_row(status: &DnsStatus) -> Row {
     match status {
         DnsStatus::Unknown(_) => Row::Checking,
         DnsStatus::ForcedPlaintext => Row::OffHere,
         DnsStatus::PausedForSignIn => Row::Paused,
-        DnsStatus::ServerUnreachable => Row::Blocked,
-        DnsStatus::Offline => Row::Unavailable,
+        DnsStatus::ServerUnreachable | DnsStatus::Offline => Row::Blocked,
         d => if d.is_encrypted() { Row::Configured } else { Row::Attention },
     }
 }
@@ -1228,13 +1226,13 @@ const DNS_ALLOW_COST: &str = "If you allow unencrypted DNS on this network only,
 
 fn dns_box_note(status: &DnsStatus, mode: DnsMode, conn: &str, server: &str) -> String {
     if *status == DnsStatus::Offline {
-        return format!("Website names don't load on this network. It may have no internet access, need a sign-in page, or block the DNS server. {DNS_ALLOW_COST}");
+        return format!("A test lookup failed and the DNS server couldn't be connected to. This network may have no internet access, need a sign-in page, or block that server. {DNS_ALLOW_COST}");
     }
     match mode {
         DnsMode::Resume => format!("Encrypted DNS paused on \u{201c}{conn}\u{201d} for its sign-in page."),
         DnsMode::Allow => format!(
-            "Encrypted DNS is set up, but lookups to its server ({server}) fail on this network, so website names \
-             don't load. The network may block encrypted DNS. {DNS_ALLOW_COST}"),
+            "Encrypted DNS is set up, but a test lookup through its server ({server}) failed on this network, so apps \
+             may fail to load or install. The network may block encrypted DNS. {DNS_ALLOW_COST}"),
         DnsMode::Restore => format!("Unencrypted DNS is allowed on \u{201c}{conn}\u{201d}."),
     }
 }
@@ -1284,7 +1282,7 @@ mod dns_status_tests {
     fn each_dns_status_has_its_row_and_only_encrypted_is_configured() {
         assert_eq!(dns_row(&DnsStatus::Encrypted), Row::Configured);
         assert_eq!(dns_row(&DnsStatus::ServerUnreachable), Row::Blocked);
-        assert_eq!(dns_row(&DnsStatus::Offline), Row::Unavailable);
+        assert_eq!(dns_row(&DnsStatus::Offline), Row::Blocked);
         assert_eq!(dns_row(&DnsStatus::PausedForSignIn), Row::Paused);
         assert_eq!(dns_row(&DnsStatus::ForcedPlaintext), Row::OffHere);
         assert_eq!(dns_row(&DnsStatus::Unknown("x".into())), Row::Checking);
@@ -1299,7 +1297,7 @@ mod dns_status_tests {
         let rest = [Configured; 5];
         let with = |d: Row| { let mut v = vec![d]; v.extend(rest); v };
         assert_eq!(summary_title(&with(dns_row(&DnsStatus::ServerUnreachable))), "5 of 6 in place, 1 needs attention");
-        assert_eq!(summary_title(&with(dns_row(&DnsStatus::Offline))), "5 of 6 settings in place");
+        assert_eq!(summary_title(&with(dns_row(&DnsStatus::Offline))), "5 of 6 in place, 1 needs attention");
     }
 
     #[test]
@@ -1312,10 +1310,10 @@ mod dns_status_tests {
         assert_eq!(dns_box_mode(&DnsStatus::PausedForSignIn), Some(DnsMode::Resume));
         assert_eq!(dns_box_mode(&DnsStatus::ForcedPlaintext), Some(DnsMode::Restore));
         assert_eq!(dns_box_note(&DnsStatus::ServerUnreachable, DnsMode::Allow, "Cafe", "dns.quad9.net"),
-            "Encrypted DNS is set up, but lookups to its server (dns.quad9.net) fail on this network, so website names don't load. The network may block encrypted DNS. If you allow unencrypted DNS on this network only, that network can see which sites you look up.");
+            "Encrypted DNS is set up, but a test lookup through its server (dns.quad9.net) failed on this network, so apps may fail to load or install. The network may block encrypted DNS. If you allow unencrypted DNS on this network only, that network can see which sites you look up.");
         assert_eq!(dns_box_button(DnsMode::Allow), "Allow on this network only");
         assert_eq!(dns_box_note(&DnsStatus::Offline, DnsMode::Allow, "Cafe", ""),
-            "Website names don't load on this network. It may have no internet access, need a sign-in page, or block the DNS server. If you allow unencrypted DNS on this network only, that network can see which sites you look up.");
+            "A test lookup failed and the DNS server couldn't be connected to. This network may have no internet access, need a sign-in page, or block that server. If you allow unencrypted DNS on this network only, that network can see which sites you look up.");
     }
 
     #[test]

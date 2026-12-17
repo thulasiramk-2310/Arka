@@ -84,27 +84,39 @@ jobs:
         if: startsWith(github.ref, 'refs/heads/test/')
         run: sudo rm -rf /mnt/handoff
 
+      # The published image is the starting point: pieces that did not change stay the same, so an
+      # update skips them. Only its list of pieces is read. The oci: folder keeps the notes about
+      # what is in each piece, which the next build needs; podman's own storage drops them.
       - name: Split into small layers
+        env:
+          BEFORE: ${{ startsWith(github.ref, 'refs/heads/test/') && 'candidate' || 'latest' }}
         run: |
-          sudo podman run --rm --privileged --security-opt label=disable \
-            -v /var/lib/containers:/var/lib/containers \
-            quay.io/fedora/fedora-bootc:44 \
-            rpm-ostree compose build-chunked-oci --bootc --format-version=1 \
-              --from=localhost/arka:build \
-              --output=containers-storage:localhost/arka:chunked
+          split() {
+            sudo rm -rf /var/lib/containers/chunked
+            sudo podman run --rm --privileged --security-opt label=disable \
+              -v /var/lib/containers:/var/lib/containers \
+              quay.io/fedora/fedora-bootc:44 \
+              rpm-ostree compose build-chunked-oci --bootc --format-version=1 --max-layers=128 \
+                --from=localhost/arka:build "$@" \
+                --output=oci:/var/lib/containers/chunked
+          }
+          split --previous-build="docker://$IMAGE:$BEFORE" || {
+            echo "::warning::could not start from $IMAGE:$BEFORE; this update will be a large one"
+            split
+          }
           sudo podman rmi localhost/arka:build
-          sudo podman image inspect localhost/arka:chunked --format '{{len .RootFS.Layers}} layers'
+          sudo skopeo inspect oci:/var/lib/containers/chunked --format '{{len .Layers}} layers'
+          sudo du -sh /var/lib/containers/chunked
 
+      # latest is moved only after the image is signed (last step): installed machines refuse an
+      # unsigned image, so a failed signing must leave latest where it was.
       - name: Push
         if: github.ref == 'refs/heads/master'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          echo "$TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
-          ver=44.$(date -u +%Y%m%d)
-          sudo podman push --digestfile digest localhost/arka:chunked "docker://$IMAGE:latest"
-          sudo podman push localhost/arka:chunked "docker://$IMAGE:$ver"
-          sudo podman push localhost/arka:chunked "docker://$IMAGE:sha-${GITHUB_SHA::7}"
+          echo "$TOKEN" | sudo skopeo login ghcr.io -u "${{ github.actor }}" --password-stdin
+          sudo skopeo copy --preserve-digests --digestfile digest oci:/var/lib/containers/chunked "docker://$IMAGE:sha-${GITHUB_SHA::7}"
           echo "DIGEST=$(sudo cat digest)" >> "$GITHUB_ENV"
 
       # test/* branches publish only to the candidate tags, never to latest, so an image can be made
@@ -115,9 +127,9 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          echo "$TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
-          sudo podman push --digestfile digest localhost/arka:chunked "docker://$IMAGE:candidate"
-          sudo podman push localhost/arka:chunked "docker://$IMAGE:candidate-${GITHUB_SHA::7}"
+          echo "$TOKEN" | sudo skopeo login ghcr.io -u "${{ github.actor }}" --password-stdin
+          sudo skopeo copy --preserve-digests --digestfile digest oci:/var/lib/containers/chunked "docker://$IMAGE:candidate"
+          sudo skopeo copy --preserve-digests oci:/var/lib/containers/chunked "docker://$IMAGE:candidate-${GITHUB_SHA::7}"
           echo "DIGEST=$(sudo cat digest)" >> "$GITHUB_ENV"
 
       - uses: sigstore/cosign-installer@v3
@@ -133,6 +145,18 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cosign login ghcr.io -u "${{ github.actor }}" -p "$TOKEN"
-          cosign sign -y --key env://COSIGN_PRIVATE_KEY "$IMAGE@$DIGEST"
+          for try in 1 2 3; do
+            cosign sign -y --key env://COSIGN_PRIVATE_KEY "$IMAGE@$DIGEST" && break
+            echo "signing failed (try $try)"; sleep 60
+          done
           cosign verify --key cosign.pub "$IMAGE@$DIGEST" > /dev/null
-          echo "Published and signed: $IMAGE@$DIGEST"
+          echo "Signed: $IMAGE@$DIGEST"
+
+      - name: Publish the signed image
+        if: github.ref == 'refs/heads/master'
+        run: |
+          ver=44.$(date -u +%Y%m%d)
+          for tag in "$ver" latest; do
+            sudo skopeo copy --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$IMAGE:$tag"
+          done
+          echo "Published: $IMAGE@$DIGEST"

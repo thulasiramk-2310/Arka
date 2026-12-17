@@ -34,20 +34,20 @@ pub fn dns_paused(value: &str) -> bool {
 }
 
 /// Encrypted DNS is set up and its server answers on port 443, but name
-/// lookups fail on this network (arkad: ServerUnreachable).
+/// a test lookup failed on this network (arkad: ServerUnreachable).
 pub fn dns_unreachable(value: &str) -> bool {
     DnsStatus::from(value) == DnsStatus::ServerUnreachable
 }
 
-/// Website names don't load and the encrypted DNS server can't be connected to
+/// A test lookup failed and the encrypted DNS server can't be connected to
 /// (arkad: Offline).
 pub fn dns_offline(value: &str) -> bool {
     DnsStatus::from(value) == DnsStatus::Offline
 }
 
 /// The tray's wording for those two states.
-pub const DNS_UNREACHABLE_TEXT: &str = "Encrypted DNS lookups fail on this network.";
-pub const DNS_OFFLINE_TEXT: &str = "Website names don't load on this network. It may have no internet access, need a sign-in page, or block the DNS server.";
+pub const DNS_UNREACHABLE_TEXT: &str = "A test lookup over encrypted DNS failed on this network.";
+pub const DNS_OFFLINE_TEXT: &str = "A test lookup failed and the DNS server couldn't be connected to. This network may have no internet access, need a sign-in page, or block that server.";
 
 pub fn browser_active(mode: &str, sandbox: &str) -> bool {
     BrowserSandbox::from(mode).is_isolated() && SandboxStatus::from(sandbox).is_active()
@@ -687,7 +687,7 @@ mod tests {
             assert_eq!(dns.detail, text);
             assert!(!dns.active);
         }
-        assert_eq!(DNS_UNREACHABLE_TEXT, "Encrypted DNS lookups fail on this network.");
+        assert_eq!(DNS_UNREACHABLE_TEXT, "A test lookup over encrypted DNS failed on this network.");
         assert!(dns_unreachable("ServerUnreachable") && !dns_unreachable("Offline") && !dns_unreachable("Encrypted"));
         assert!(dns_offline("Offline") && !dns_offline("ServerUnreachable"));
     }

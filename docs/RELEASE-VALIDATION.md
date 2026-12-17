@@ -340,8 +340,8 @@ Use only disposable qcow2 images in an isolated guest. Never pass physical host
 disks, Windows partitions, host EFI variables or a host EFI system partition to
 build, install or recovery commands. No host bootloader operation is required.
 
-1. Build the image and pass `bootc container lint`; confirm the final UKI embeds
-   the final initramfs, the expected kernel and the final OS identity.
+1. Build the image and pass `bootc container lint`; confirm it holds one
+   kernel, the expected one, with an initramfs made for it.
 2. Complete first-run setup; test rejected existing accounts, invalid passwords,
    concurrent requests and partial failure without resetting existing users.
 3. Confirm the deployed `/usr` is read-only, ordinary users cannot alter system

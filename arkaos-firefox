@@ -17,6 +17,7 @@
 # Isolation model:
 #   - /home entirely hidden (tmpfs); ~/Downloads and the profile folder
 #     ~/.local/share/arka-firefox (bound at ~/.config/mozilla, where Firefox 147+ keeps profiles; not bound with --forget)
+#     and its cache ~/.cache/arka-firefox (at ~/.cache/mozilla, also not with --forget)
 #     re-exposed via bind, and files you pick in the file dialog appear through
 #     the document portal
 #   - /etc allowlisted: resolv.conf, ssl, pki, fonts, localtime, nsswitch — no
@@ -34,6 +35,13 @@
 #     the bus, notifications and screen sharing included, is refused. Without the
 #     proxy, the bus or the document portal folder the browser starts with no
 #     D-Bus and uses its own file dialog. Firefox itself never sees /.flatpak-info.
+#   - /dev is bubblewrap's small set plus one graphics card's render node, so pages
+#     are drawn by the card and not the processor. /sys stays hidden except the few
+#     files that tell the driver which card it is. The render node can draw and
+#     decode video; it cannot read the screen or change the display.
+#   - Light or dark is read from the desktop when Firefox starts and passed in. The
+#     browser itself cannot ask: the portal that answers would also hand it the rest
+#     of the desktop's settings. After switching looks, reopen Firefox.
 #   - New PID, IPC, UTS namespaces; die-with-parent
 
 set -euo pipefail
@@ -54,23 +62,85 @@ if [[ "${1:-}" == "--forget" ]]; then
     FORGET=1
     shift
 fi
+# private_dir NAME PATH — make PATH (below the home) a folder only this user can read.
+private_dir() {
+    local name="$1" dir="$HOME/$2"
+    [[ ! -L "$dir" ]] || { echo "The Firefox $name folder must be a real directory, not a symlink" >&2; exit 1; }
+    mkdir -p -- "$(dirname -- "$dir")"
+    [[ -d "$dir" ]] || mkdir -m 0700 -- "$dir"
+    [[ -O "$dir" ]] || { echo "The Firefox $name folder belongs to another user" >&2; exit 1; }
+    [[ "$(realpath -e -- "$dir")" = "$(realpath -e -- "$HOME")/$2" ]] || {
+        echo "The Firefox $name folder resolves outside its expected directory" >&2; exit 1;
+    }
+    chmod 0700 -- "$dir"
+}
 PROFILE_ARGS=()
 if (( ! FORGET )); then
-    PROFILE="$HOME/.local/share/arka-firefox"
-    [[ ! -L "$PROFILE" ]] || { echo 'The Firefox profile folder must be a real directory, not a symlink' >&2; exit 1; }
-    mkdir -p -- "$HOME/.local/share"
-    [[ -d "$PROFILE" ]] || mkdir -m 0700 -- "$PROFILE"
-    [[ -O "$PROFILE" ]] || { echo 'The Firefox profile folder belongs to another user' >&2; exit 1; }
-    [[ "$(realpath -e -- "$PROFILE")" = "$(realpath -e -- "$HOME")/.local/share/arka-firefox" ]] || {
-        echo 'The Firefox profile folder resolves outside its expected directory' >&2; exit 1;
-    }
-    chmod 0700 -- "$PROFILE"
-    PROFILE_ARGS=(--bind "$PROFILE" "$HOME/.config/mozilla")
+    private_dir profile .local/share/arka-firefox
+    # On disk, so pages Firefox saves for next time don't fill the memory.
+    private_dir cache .cache/arka-firefox
+    PROFILE_ARGS=(--bind "$HOME/.local/share/arka-firefox" "$HOME/.config/mozilla"
+                  --bind "$HOME/.cache/arka-firefox" "$HOME/.cache/mozilla")
 fi
 WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
 [[ "$WAYLAND_DISPLAY" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] || {
     echo 'Unsupported Wayland socket name' >&2; exit 1;
 }
+
+# The graphics card (see the header). Sets GPU_ARGS; without a card we can pass in,
+# it stays empty and Firefox draws with the processor.
+# On a laptop with two, this is the one the computer started on: the other can stay
+# asleep. NVIDIA's own driver needs more device files than this and is left out.
+GPU_ARGS=()
+find_gpu() {
+    local node dev slot best='' f
+    for node in /dev/dri/renderD*; do
+        [[ -r "$node" && -w "$node" ]] || continue
+        dev="$(readlink -e -- "/sys/class/drm/${node##*/}/device")" || continue
+        [[ "$(readlink -- "$dev/subsystem")" = */bus/pci ]] || continue
+        [[ "$(readlink -- "$dev/driver")" != */nvidia ]] || continue
+        if [[ "$(cat -- "$dev/boot_vga" 2>/dev/null)" = 1 ]]; then
+            best="$node"
+            break
+        fi
+        best="${best:-$node}"
+    done
+    [[ -n "$best" ]] || return 0
+    node="${best##*/}"
+    dev="$(readlink -e -- "/sys/class/drm/$node/device")"
+    slot="${dev##*/}"
+    GPU_ARGS=(--dev-bind "$best" "$best")
+    for f in uevent vendor device subsystem_vendor subsystem_device revision class; do
+        GPU_ARGS+=(--ro-bind-try "$dev/$f" "$dev/$f")
+    done
+    # Only the link's name is read ("this is a PCI device"). /sys/bus/pci must not exist: Firefox's
+    # graphics test would look for a list of every device there, fail, and turn the card off.
+    GPU_ARGS+=(--symlink /sys/bus/pci "$dev/subsystem")
+    # The compositor names the card by its display node (cardN). The driver looks that up to find
+    # the render node, so the display node is there to be seen; "nodev" on the mount (--ro-bind,
+    # not --dev-bind) means it can't be opened.
+    for f in "$dev"/drm/card[0-9]* "$dev/drm/$node"; do
+        f="${f##*/}"
+        [[ "$f" = "$node" ]] || GPU_ARGS+=(--ro-bind-try "/dev/dri/$f" "/dev/dri/$f")
+        # The same links the real /sys has, so the driver finds the files from the device number.
+        GPU_ARGS+=(
+            --dir "$dev/drm/$f" --symlink "../../../$slot" "$dev/drm/$f/device"
+            --symlink "$dev/drm/$f" "/sys/dev/char/$(cat -- "/sys/class/drm/$f/dev")"
+        )
+    done
+}
+find_gpu
+
+# Light or dark, from the desktop's own answer; the look chosen in ArkaOS if it gives none.
+LOOK_ARGS=()
+scheme="$(timeout 2 busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop \
+    org.freedesktop.portal.Settings ReadOne ss org.freedesktop.appearance color-scheme 2>/dev/null || true)"
+case "$scheme" in
+    *'u 1') LOOK_ARGS=(--setenv GTK_THEME Adwaita:dark) ;;
+    *'u '[02]) ;;
+    *) [[ "$(cat -- "$HOME/.config/arka-look" 2>/dev/null)" != dark ]] ||
+           LOOK_ARGS=(--setenv GTK_THEME Adwaita:dark) ;;
+esac
 
 # Desktop portal access through a filtering D-Bus proxy (see the header).
 # Sets PORTAL_ARGS (extra sandbox arguments) and PROXY_PID. Any failure leaves
@@ -271,6 +341,7 @@ BWRAP_ARGS=(
     # Devices, proc
     --dev /dev
     --proc /proc
+    "${GPU_ARGS[@]}"
     # Writable scratch areas
     --tmpfs /tmp
     # /run: fresh tmpfs, then thread the Wayland socket back through so Firefox
@@ -298,7 +369,8 @@ BWRAP_ARGS=(
     --setenv XDG_RUNTIME_DIR /run/user/"${UID}"
     --setenv WAYLAND_DISPLAY "${WAYLAND_DISPLAY:-wayland-0}"
     --setenv MOZ_ENABLE_WAYLAND 1
-    # Home isolation: tmpfs hides all of /home, then re-expose Downloads and the profile only
+    "${LOOK_ARGS[@]}"
+    # Home isolation: tmpfs hides all of /home, then re-expose Downloads, the profile and its cache only
     --tmpfs /home
     --tmpfs /root
     --dir "$HOME"
@@ -344,10 +416,30 @@ if [[ "${1:-}" == "--shell" ]]; then
     exit
 fi
 
+# A double click starts Firefox twice. The second one can only open a window in the first once
+# the first has its name on the bus; before that it stopped with "Firefox is already running".
+# (Firefox has a lock for this in /tmp, but every sandbox has its own /tmp.) So each start
+# holds a lock until a Firefox can be reached, for 20 seconds at most, and the next one waits.
+wait_for_start() {
+    [[ -n "$PROXY_PID" && ! -L "$PROXY_DIR/start.lock" ]] || return 0
+    exec 5>"$PROXY_DIR/start.lock" || return 0
+    flock -w 20 5 || true
+    (
+        for (( i = 0; i < 100; i++ )); do
+            # The wrapper is gone, so its Firefox is too.
+            kill -0 "$$" 2>/dev/null || break
+            ! busctl --user --acquired --no-legend list 2>/dev/null | grep -q '^org\.mozilla\.firefox\.' || break
+            sleep 0.2
+        done
+    ) </dev/null >/dev/null 2>&1 7<&- &
+    exec 5>&-
+}
+
 # A forgetting window must not hand its pages to a running window, whose
 # profile is kept: that profile has the same path inside every sandbox.
 if (( FORGET )); then
     launch "${BROWSER}" --no-remote "$@"
 else
+    wait_for_start
     launch "${BROWSER}" "$@"
 fi

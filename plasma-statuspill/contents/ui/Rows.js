@@ -20,10 +20,8 @@ function stateOf(kind, value) {
     if (kind === "dns") {
         if (value === "Encrypted") return CONFIGURED
         if (value === "Plaintext" || value === "Degraded" || value === "ForcedPlaintext" || value === "PausedForSignIn") return ATTENTION
-        // Set up, but lookups to its server fail on this network: needs attention.
-        if (value === "ServerUnreachable") return ATTENTION
-        // No internet on this network: encrypted DNS can't be checked, so it never counts as in place.
-        if (value === "Offline") return UNAVAILABLE
+        // Set up, but a test lookup failed (the server connectable or not): needs attention.
+        if (value === "ServerUnreachable" || value === "Offline") return ATTENTION
         return UNAVAILABLE
     }
     if (kind === "sandbox") {
@@ -32,6 +30,15 @@ function stateOf(kind, value) {
         return UNAVAILABLE
     }
     return UNAVAILABLE
+}
+
+// What the panel says under the count when arkad's test lookup failed, and where the per-network choice
+// is. Empty for every other value.
+function dnsHelp(value) {
+    var why = value === "ServerUnreachable" ? "A test lookup failed, though the DNS server accepts a connection. This network may block encrypted DNS."
+            : value === "Offline" ? "A test lookup failed and the DNS server couldn't be connected to. This network may have no internet access, need a sign-in page, or block that server."
+            : ""
+    return why === "" ? "" : why + " Apps may fail to load or install. Open the Privacy Dashboard to see the choice to allow unencrypted DNS on this network only."
 }
 
 // busctl --json=short prints one {"type":..,"data":..} document per property, in the order asked.

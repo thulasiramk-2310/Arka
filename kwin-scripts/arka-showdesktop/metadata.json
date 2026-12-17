@@ -5,10 +5,7 @@
         "Description": "Meta+D puts every window away and brings them back on the second press, without hiding the dock.",
         "Authors": [
             {
-                "Name": "Thulasi Ram K"
-            },
-            {
-                "Name": "ArkaOS contributors"
+                "Name": "ArkaOS"
             }
         ],
         "EnabledByDefault": true,

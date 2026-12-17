@@ -26,6 +26,8 @@ on:
       - "scripts/test-network-settings.py"
       - "scripts/test-arka-wallpaper.py"
       - "arka-wallpaper"
+      - "sddm-theme-arkaos/**"
+      - "scripts/test-login-sun.mjs"
       - "networkmanager/**"
       - "scripts/testdata/firewalld-zone-closed-listall.txt"
       - "plymouth-theme-arkaos/**"
@@ -33,6 +35,8 @@ on:
       - "scripts/test-wheel-formats.py"
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
+      - "scripts/test-unstick.py"
+      - "kwin-scripts/**"
       - "flathub/**"
       - "systemd/arka-flathub.service"
       - "scripts/test-flathub-setup.py"
@@ -68,6 +72,8 @@ on:
       - "scripts/test-network-settings.py"
       - "scripts/test-arka-wallpaper.py"
       - "arka-wallpaper"
+      - "sddm-theme-arkaos/**"
+      - "scripts/test-login-sun.mjs"
       - "networkmanager/**"
       - "scripts/testdata/firewalld-zone-closed-listall.txt"
       - "plymouth-theme-arkaos/**"
@@ -75,6 +81,8 @@ on:
       - "scripts/test-wheel-formats.py"
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
+      - "scripts/test-unstick.py"
+      - "kwin-scripts/**"
       - "flathub/**"
       - "systemd/arka-flathub.service"
       - "scripts/test-flathub-setup.py"
@@ -109,6 +117,8 @@ jobs:
         run: python3 scripts/test-wheel-formats.py
       - name: Test the boot counter's failure paths with fake commands
         run: sh -n arka-arm-boot-counter && python3 scripts/test-arm-boot-counter.py
+      - name: Test that a stuck browser is freed and nothing else is touched
+        run: python3 -I scripts/test-unstick.py
       - name: Test the Flathub first-login setup with a fake flatpak
         run: sh -n flathub/arka-flathub-setup && python3 scripts/test-flathub-setup.py
       - name: Test the greenboot service check with fake systemctl and sleep
@@ -124,6 +134,12 @@ jobs:
         run: python3 scripts/test-network-settings.py
       - name: Test the wallpaper helper's arguments and the place it picks from the time zone
         run: bash -n arka-wallpaper && python3 -I scripts/test-arka-wallpaper.py
+      - name: Test the change that makes the clipboard history paste
+        run: sh -n clipboard/patch-popup.sh && sh -n clipboard/build.sh && python3 -I scripts/test-clipboard-popup.py
+      - name: Test the dock's start script
+        run: sh -n crystal-dock/arka-dock-start && python3 scripts/test-dock-start.py
+      - name: Test which wallpaper the login screen shows at which time
+        run: node scripts/test-login-sun.mjs
       - name: Test arka install (permission wording and the app list)
         run: python3 -I -m unittest discover -s apps -p 'test_*.py'
 

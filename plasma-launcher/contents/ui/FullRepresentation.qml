@@ -324,13 +324,15 @@ Item {
                 clip: true
                 spacing: 2
                 leftMargin: Kirigami.Units.largeSpacing
-                rightMargin: Kirigami.Units.largeSpacing
+                // The scroll bar lies over the list and draws a line down its own left edge, which
+                // ran through the key labels. Rows end before it, whenever it shows.
+                rightMargin: searchBar.visible ? searchBar.width + Kirigami.Units.smallSpacing : Kirigami.Units.largeSpacing
                 boundsBehavior: Flickable.StopAtBounds
                 activeFocusOnTab: true
                 model: full.searchModel
                 Accessible.name: i18nc("@label", "Results")
                 Accessible.role: Accessible.List
-                PC3.ScrollBar.vertical: PC3.ScrollBar {}
+                PC3.ScrollBar.vertical: PC3.ScrollBar { id: searchBar }
 
                 Keys.onReturnPressed: full.launch(model, currentIndex)
                 Keys.onEnterPressed: full.launch(model, currentIndex)

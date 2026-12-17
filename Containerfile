@@ -31,21 +31,28 @@ RUN cargo build --locked --release
 # Stage 2b: the dock. Fedora's crystal-dock source package rebuilt with
 # crystal-dock/arkaos-look.patch (blurred background, label bubble, divider
 # before Trash) and arkaos-per-user.patch (one dock per account, not per
-# computer).
+# computer), arkaos-discovery.patch (new apps and their icons found while the
+# dock runs), arkaos-scopes.patch (each app runs apart from the dock), and
+# arkaos-windows.patch (a click shows all the windows of an app that has several).
 FROM docker.io/fedora:${FEDORA_VERSION} AS dock-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q rpm-build 'dnf-command(builddep)' 'dnf-command(download)'
-COPY crystal-dock/arkaos-look.patch crystal-dock/arkaos-per-user.patch crystal-dock/build-rpm.sh /build/
+COPY crystal-dock/arkaos-look.patch crystal-dock/arkaos-per-user.patch crystal-dock/arkaos-discovery.patch crystal-dock/arkaos-scopes.patch \
+     crystal-dock/arkaos-windows.patch crystal-dock/build-rpm.sh /build/
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked sh /build/build-rpm.sh
 
 # Stage 2c: the format wheel (convert/wheel), a small Qt Quick program that
 # waits in the session and shows a ring of formats at the cursor.
 FROM docker.io/fedora:${FEDORA_VERSION} AS wheel-builder
-RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel layer-shell-qt-devel
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel layer-shell-qt-devel \
+    wayland-devel wayland-protocols-devel plasma-wayland-protocols
 COPY convert/wheel/ /build/
 RUN cmake -S /build -B /build/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build/out -j"$(nproc)"
 # The edit window (convert/edit): crop, black out, annotate, background, trim, split, bleep.
 COPY convert/edit/ /build-edit/
 RUN cmake -S /build-edit -B /build-edit/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build-edit/out -j"$(nproc)"
+# Pastes what was picked in the clipboard history, Meta + V (clipboard/).
+COPY clipboard/arka-paste.c clipboard/build.sh clipboard/patch-popup.sh /build-paste/
+RUN sh /build-paste/build.sh /build-paste/arka-paste
 
 # Stage 2d: VARA, version control (github.com/thulasiramk-2310/vara), built from its v0.4.5 release, with
 # the web interface of its Hub. The checkout must be exactly the release commit, so a moved tag fails the
@@ -100,6 +107,11 @@ COPY crystal-dock/arka-dock-start /usr/libexec/arka-dock-start
 COPY kwin-scripts/arka-showdesktop /usr/share/kwin/scripts/arka-showdesktop
 COPY kwin-scripts/arka-showdesktop-keys /usr/libexec/arka-showdesktop-keys
 COPY autostart/arka-showdesktop-keys.desktop /etc/xdg/autostart/arka-showdesktop-keys.desktop
+# A browser whose graphics process is stuck freezes with all its tabs, and KDE only offers to end the whole
+# browser. Restart just the graphics process instead.
+COPY kwin-scripts/arka-unstick-helper /usr/libexec/arka-unstick
+COPY kwin-scripts/arka-unstick@.service /usr/lib/systemd/user/arka-unstick@.service
+COPY kwin-scripts/arka-unstick /usr/share/kwin/scripts/arka-unstick
 COPY autostart/arka-display-scale /usr/libexec/arka-display-scale
 COPY autostart/arka-display-scale.desktop /etc/xdg/autostart/arka-display-scale.desktop
 COPY crystal-dock/panel_1.conf /etc/skel/.config/crystal-dock/KDE/panel_1.conf
@@ -112,6 +124,8 @@ COPY arka-hide-system-image /usr/libexec/arka-hide-system-image
 COPY systemd/arka-hide-system-image.service /usr/lib/systemd/system/arka-hide-system-image.service
 COPY arka-dns-after-clock /usr/libexec/arka-dns-after-clock
 COPY systemd/arka-dns-after-clock.service /usr/lib/systemd/system/arka-dns-after-clock.service
+# Writes the time zone's place for the login screen, whose picture follows the sun like the desktop.
+COPY systemd/arka-login-place.service /usr/lib/systemd/system/arka-login-place.service
 COPY tmpfiles/arkaos-arkasetup.conf /usr/lib/tmpfiles.d/arkaos-arkasetup.conf
 COPY systemd/greenboot-healthcheck.service.d/10-arkaos-stale-trigger.conf /usr/lib/systemd/system/greenboot-healthcheck.service.d/10-arkaos-stale-trigger.conf
 COPY systemd/greenboot-set-rollback-trigger.service.d/10-arkaos-stop-at-shutdown.conf /usr/lib/systemd/system/greenboot-set-rollback-trigger.service.d/10-arkaos-stop-at-shutdown.conf
@@ -149,6 +163,7 @@ COPY convert/arka-edit-video.desktop /usr/share/kio/servicemenus/arka-edit-video
 COPY convert/arka-edit-media-join.desktop /usr/share/kio/servicemenus/arka-edit-media-join.desktop
 COPY convert/org.arkaos.edit.desktop /usr/share/applications/org.arkaos.edit.desktop
 COPY convert/org.arkaos.wheel.desktop /usr/share/applications/org.arkaos.wheel.desktop
+COPY clipboard/org.arka.paste.desktop /usr/share/applications/org.arka.paste.desktop
 COPY convert/arka-wheel-autostart.desktop /etc/xdg/autostart/arka-wheel.desktop
 COPY systemd/vara-hub.service /usr/lib/systemd/user/vara-hub.service
 COPY plasma-style/panel /usr/share/plasma/desktoptheme/arkaos-dark
@@ -195,11 +210,16 @@ COPY --from=shell-builder /build/target/release/arka-install-ui /usr/bin/arka-in
 COPY --from=shell-builder /build/target/release/arka-privacy-dots /usr/bin/arka-privacy-dots
 COPY --from=wheel-builder /build/out/arka-wheel /usr/bin/arka-wheel
 COPY --from=wheel-builder /build-edit/out/arka-edit /usr/bin/arka-edit
+COPY --from=wheel-builder /build-paste/arka-paste /usr/libexec/arka-paste
 COPY --from=vara-builder /out/vara /usr/bin/vara
 COPY --from=vara-ui /out/hub /usr/share/vara/hub
 
 # Stage 3: bootc image
 FROM quay.io/fedora/fedora-bootc:${FEDORA_VERSION}
+
+# A newer kernel than this Fedora release has, when kernel/newer-kernel.txt names one.
+COPY kernel/newer-kernel.sh kernel/newer-kernel.txt /tmp/
+RUN bash /tmp/newer-kernel.sh /tmp/newer-kernel.txt && rm /tmp/newer-kernel.sh /tmp/newer-kernel.txt
 
 RUN mkdir -p /etc/NetworkManager/conf.d && \
     printf '[device]\nwifi.scan-rand-mac-address=yes\n\n[connection]\nwifi.cloned-mac-address=stable-ssid\nethernet.cloned-mac-address=random\n' \
@@ -231,7 +251,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     --exclude=plasma-workspace-wallpapers \
     @kde-desktop-environment sddm \
     pipewire wireplumber pipewire-pulseaudio xorg-x11-server-Xwayland \
-    libadwaita flatpak toolbox xdg-user-dirs brightnessctl \
+    libadwaita flatpak python3-gobject-base toolbox xdg-user-dirs brightnessctl \
     bluez bluez-tools zram-generator-defaults
 
 # Enable SDDM (started once firstboot flips the default to graphical.target).
@@ -418,14 +438,21 @@ RUN rpm -e plasma-welcome && \
 
 # Arka icon theme (dark plates, green line glyphs; inherits breeze-dark).
 COPY arka-icons/ /usr/share/icons/Arka/
+# The start button, dock and menus name these icons, and an icon that only the Arka theme has
+# is not found when another icon theme is in use. hicolor is searched by every theme.
+RUN mkdir -p /usr/share/icons/hicolor/scalable/apps && \
+    cp /usr/share/icons/Arka/scalable/apps/arka-*.svg /usr/share/icons/hicolor/scalable/apps/ && \
+    { gtk-update-icon-cache -q -f /usr/share/icons/hicolor 2>/dev/null || true; }
 
 # The KDE spin already ships power profiles (tuned-ppd — same D-Bus API as
 # power-profiles-daemon, which CONFLICTS with it) plus kio-extras and
 # ffmpegthumbs for file previews. Only the plymouth script engine is missing.
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y --setopt=retries=25 plymouth-plugin-script
 
-# ArkaCursor: white pointer with green outline, generated at build; every
-# other shape inherits from breeze_cursors. ArkaSound: soft sine-based event
+# ArkaCursor: white pointer with green outline and a white text cursor with a dark
+# one, generated at build; every other shape (the hand over links, ...) inherits from
+# Breeze_Light, white with a dark outline: the dark Breeze hand got lost on a dark
+# desktop. ArkaSound: soft sine-based event
 # sounds. Both need ImageMagick/xcursorgen/sox once. (The boot splash is drawn in plymouth-builder.)
 COPY --from=plymouth-builder /out/ /usr/share/plymouth/themes/arkaos/
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q ImageMagick xcursorgen sox liberation-sans-fonts && \
@@ -440,9 +467,11 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     done && \
     printf '24 3 2 ptr_24.png\n32 4 3 ptr_32.png\n48 6 4 ptr_48.png\n' > ptr.cfg && \
     xcursorgen ptr.cfg /usr/share/icons/ArkaCursor/cursors/left_ptr && \
-    magick -size 96x96 xc:none \
-      -stroke "#f5f7fa" -strokewidth 6 -fill none \
-      -draw "line 48,14 48,82 line 36,14 60,14 line 36,82 60,82" ibeam96.png && \
+    magick -size 96x96 xc:none -fill none \
+      -stroke "#14181d" -strokewidth 15 \
+      -draw "stroke-linecap square line 48,14 48,82 line 36,14 60,14 line 36,82 60,82" \
+      -stroke "#f5f7fa" -strokewidth 7 \
+      -draw "stroke-linecap square line 48,14 48,82 line 36,14 60,14 line 36,82 60,82" ibeam96.png && \
     for s in 24 32 48; do \
       magick ibeam96.png -resize ${s}x${s} ibeam_${s}.png; \
     done && \
@@ -451,7 +480,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     cd /usr/share/icons/ArkaCursor/cursors && \
     for a in default arrow top_left_arrow left_arrow; do ln -sf left_ptr $a; done && \
     for a in xterm ibeam; do ln -sf text $a; done && \
-    printf '[Icon Theme]\nName=ArkaCursor\nComment=ArkaOS cursor theme\nInherits=breeze_cursors\n' \
+    printf '[Icon Theme]\nName=ArkaCursor\nComment=ArkaOS cursor theme\nInherits=Breeze_Light,breeze_cursors\n' \
       > /usr/share/icons/ArkaCursor/index.theme && \
     # -- sounds ---------------------------------------------------------------
     mkdir -p /usr/share/sounds/Arka/stereo && cd /usr/share/sounds/Arka/stereo && \
@@ -500,18 +529,6 @@ COPY grub-theme-arkaos/arka-grub-theme.service /usr/lib/systemd/system/arka-grub
 RUN systemctl enable arka-grub-theme.service && \
     printf 'kargs = ["loglevel=3", "rd.udev.log_level=3"]\n' > /usr/lib/bootc/kargs.d/11-arkaos-quiet.toml
 
-# Build the UKI only after the final initramfs and OS identity are ready.
-# Build UKI from the final installed kernel+initramfs — no embedded cmdline
-RUN set -e; \
-    KVER=$(ls /usr/lib/modules | head -1); \
-    ukify build \
-      --linux  /usr/lib/modules/${KVER}/vmlinuz \
-      --initrd /usr/lib/modules/${KVER}/initramfs.img \
-      --stub   /usr/lib/systemd/boot/efi/linuxx64.efi.stub \
-      --os-release /etc/os-release \
-      --output /usr/lib/modules/${KVER}/${KVER}.efi; \
-    echo "UKI built: $(ls -lh /usr/lib/modules/${KVER}/${KVER}.efi)"
-
 # Fedora 44's KDE enables its own first-run wizard (plasma-setup) on top of
 # ArkaOS's OOBE, so new users were asked to set up the machine twice. Mask it:
 # ArkaOS's wizard creates the account. (Placed here, not by the SDDM step, so
@@ -543,7 +560,7 @@ RUN for look in Dark Light; do for acc in "" -Blue; do \
       l=$(echo $look | tr A-Z a-z); s=$(echo "$acc" | tr A-Z a-z); d=/usr/share/wallpapers/ArkaOS-$look$acc; \
       mkdir -p $d/contents/images && \
       ln -sf /usr/share/arka/wallpapers/default-$l$s.png $d/contents/images/3840x2160.png && \
-      printf '{"KPlugin":{"Id":"ArkaOS-%s%s","Name":"ArkaOS %s%s","License":"GPL-3.0-or-later","Authors":[{"Name":"Thulasi Ram K"},{"Name":"ArkaOS contributors"}]}}\n' "$look" "$acc" "$look" "$(echo "$acc" | tr - ' ')" > $d/metadata.json; \
+      printf '{"KPlugin":{"Id":"ArkaOS-%s%s","Name":"ArkaOS %s%s","License":"GPL-3.0-or-later","Authors":[{"Name":"ArkaOS"}]}}\n' "$look" "$acc" "$look" "$(echo "$acc" | tr - ' ')" > $d/metadata.json; \
     done; done && \
     printf '[Wallpapers]\ndefaultWallpaperTheme=ArkaOS-Dark\ndefaultFileSuffix=.png\ndefaultWidth=3840\ndefaultHeight=2160\n' > /etc/xdg/plasmarc
 
@@ -729,6 +746,8 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
 # A late layer: the big package layers above stay cached.
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked --mount=type=bind,from=dock-builder,source=/build/out,target=/tmp/dock \
     dnf install --setopt=keepcache=True -y -q gtk4-layer-shell /tmp/dock/crystal-dock-*.rpm
+# Picking an item in the clipboard history (Meta + V) pastes it, as on Windows.
+RUN --mount=type=bind,from=wheel-builder,source=/build-paste,target=/tmp/paste sh /tmp/paste/patch-popup.sh
 # "Convert to" in the Dolphin right-click menu (convert/arka-convert): ffmpeg for
 # sound and video (Fedora's build includes MP3, AAC and H.264 through OpenH264),
 # Pillow for pictures, poppler for PDF pages, mat2 for "Remove hidden details".
@@ -769,7 +788,7 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=arkaos/' /etc/firewalld/firewalld.conf
       base=${t%%:*}; look=${t##*:}; blue=$base-blue; \
       if [ $base = arkaos-light ]; then blue=arkaos-light-blue; fi; \
       cp -a /usr/share/sddm/themes/$base /usr/share/sddm/themes/$blue && \
-      sed -i -e 's/^accent=.*/accent=#4f86ff/' \
+      sed -i -e 's/^accent=.*/accent=#4f86ff/' -e '/^peaks=/d' \
              -e "s|^background=.*|background=/usr/share/arka/wallpapers/default-$look-blue.png|" \
              /usr/share/sddm/themes/$blue/theme.conf && \
       grep -q '^accent=#4f86ff' /usr/share/sddm/themes/$blue/theme.conf && \
@@ -788,7 +807,7 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=arkaos/' /etc/firewalld/firewalld.conf
     printf '\n# ArkaOS: also ask these time servers by address. With a dead clock battery the date\n# starts wrong, DNS then rejects every answer, and a time service that needs DNS\n# can never fix the date. Cloudflare and Google answer on fixed addresses.\nserver 162.159.200.1 iburst\nserver 162.159.200.123 iburst\nserver 216.239.35.0 iburst\nserver 216.239.35.4 iburst\n' >> /etc/chrony.conf && \
     mkdir -p /usr/share/arkaos/arkasetup && \
     cp -a /var/home/arkasetup/.bash_profile /var/home/arkasetup/.hushlogin /usr/share/arkaos/arkasetup/ && \
-    systemctl enable arkad.service arka-pulsed.service arka-rtc-mode.service arka-hide-system-image.service arka-dns-after-clock.service
+    systemctl enable arkad.service arka-pulsed.service arka-rtc-mode.service arka-hide-system-image.service arka-dns-after-clock.service arka-login-place.service
 
 # Keep tools for developers and theme authors out of the launcher, search and
 # "Open with". They stay installed and run from a terminal.
@@ -823,5 +842,11 @@ RUN chmod 755 /usr/bin/arkad /usr/bin/arka-pulsed /usr/bin/arka-oobe \
       /usr/bin/arka-hotkeys /usr/bin/arka-capsule /usr/bin/arka-perms \
       /usr/bin/arka-settings-gtk /usr/bin/arka-welcome /usr/bin/arka-sound \
       /usr/bin/arka-bluetooth /usr/bin/arka-privacy-tray /usr/bin/arka-privacy-dots \
-      /usr/libexec/arka-install /usr/bin/arka-install-ui && \
+      /usr/libexec/arka-install /usr/bin/arka-install-ui
+
+# Keep updates small: leave out the package manager's logs, which differ on every build, and give the
+# files that no Fedora package owns a piece of their own (the script says why). Must stay last.
+RUN --mount=type=bind,source=scripts/mark-own-files.py,target=/tmp/mark-own-files.py \
+    rm -f /var/log/dnf5.log* && \
+    python3 -I /tmp/mark-own-files.py && \
     bootc container lint

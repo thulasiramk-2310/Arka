@@ -32,3 +32,37 @@ If Fedora updates crystal-dock and the patch no longer applies, the image
 build stops instead of shipping the dock without it.
 
 Every setting stays changeable from the dock's right-click menu.
+
+`arkaos-discovery.patch` fixes three things in how the dock finds apps:
+
+- it watches the nearest existing parent of an application folder that does not
+  exist yet (the Flatpak export folder before the first Flatpak install), so a
+  later install is noticed;
+- after the list of apps reloads, the dock matches its launchers and open
+  windows again, so an icon that was not found earlier is looked up again;
+- a window with no launcher and no icon of its own gets the theme's generic
+  application icon, not an empty picture.
+
+A change made inside an existing `.desktop` file, without creating or
+renaming a file, is not noticed until the next reload.
+
+`arkaos-scopes.patch` starts each app in a systemd scope of its own. Started
+directly, an app stayed in the dock's control group: System Monitor added its
+memory to "ArkaOS Dock", and once the Light/Dark switch had restarted the dock
+as a service, the next switch closed every app opened from it.
+
+`arkaos-windows.patch` changes a click on an app with two or more windows: KWin
+shows them all with their titles, minimized ones too, and a click picks one
+(Escape closes the view). Before, each click went to the next window, and the
+last one minimized them all. The mouse wheel and Ctrl+click still go through
+them one by one, and that is also what a click does when KWin's window view is
+turned off.
+
+The dock shows the windows of the current desktop only (`currentDesktopTasksOnly`),
+so a click on desktop 2 opens the app there instead of jumping to its window on
+desktop 1. Task Manager Settings in the right-click menu changes that.
+
+It also fixes how the dock is drawn when its icons change under a resting pointer
+(a desktop switch with the keyboard, for example): the row started in the wrong
+place until the pointer moved, because the first icon never got a position in a
+dock without an application menu or pager.

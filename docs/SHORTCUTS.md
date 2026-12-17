@@ -29,7 +29,7 @@ It has not been tried on real hardware.
 | Meta + Ctrl + ← | Go to the previous space | Pressed |
 | Meta + Ctrl + Shift + ← / → | Move the window to the previous or next space; the view follows the window | Pressed (→ only; ← not pressed) |
 | Meta + G | Show all spaces as a grid | Pressed |
-| Meta + V | Clipboard history, at the pointer | Pressed |
+| Meta + V | Clipboard history, at the pointer; pick an item to paste it | Pressed |
 | Meta + L | Lock the screen | Pressed |
 | Ctrl + Alt + Del | Log out, restart or shut down | Pressed (the dialog shows Sleep, Restart, Shut Down, Log Out, Cancel) |
 

@@ -32,9 +32,13 @@ class DockStart(unittest.TestCase):
             (self.skel / ".config/crystal-dock" / d / "panel_1.conf").write_text(DEFAULT)
             (self.skel / ".config/crystal-dock" / d / "appearance.conf").write_text("[General]\n")
         (self.root / "bin").mkdir()
-        for name in ("kwriteconfig6", "crystal-dock"):
+        # KDE's tools may be missing here: one logs what it is asked to write, the other reads a key back.
+        self.writes = self.root / "writes"
+        self.writes.touch()
+        for name, body in (("kwriteconfig6", f'echo "$@" >> {self.writes}'), ("crystal-dock", "exit 0"),
+                           ("kreadconfig6", 'sed -n "s/^$6=//p" "$2"')):
             p = self.root / "bin" / name
-            p.write_text("#!/bin/sh\nexit 0\n")
+            p.write_text(f"#!/bin/sh\n{body}\n")
             p.chmod(p.stat().st_mode | stat.S_IEXEC)
         text = SCRIPT.read_text()
         text = text.replace("/etc/skel", str(self.skel)).replace("exec /usr/bin/crystal-dock", f"exec {self.root}/bin/crystal-dock")
@@ -113,6 +117,25 @@ class DockStart(unittest.TestCase):
         conf.write_text(extra)
         self.start()
         self.assertIn("somethingElse=keep me", conf.read_text())
+
+    def desktop_writes(self):
+        return [line for line in self.writes.read_text().splitlines() if "currentDesktopTasksOnly" in line]
+
+    def test_each_desktop_shows_its_own_windows_unless_the_user_chose(self):
+        appearance = self.account().with_name("appearance.conf")
+        self.start()
+        mine = [line for line in self.desktop_writes() if str(appearance) in line]
+        self.assertEqual(len(mine), 1)
+        self.assertTrue(mine[0].endswith("--group TaskManager --key currentDesktopTasksOnly true"))
+        for choice in ("false", "true"):
+            self.writes.write_text("")
+            appearance.write_text(f"[TaskManager]\ncurrentDesktopTasksOnly={choice}\n")
+            self.start()
+            self.assertFalse([line for line in self.desktop_writes() if str(appearance) in line])
+
+    def test_new_accounts_get_it_from_the_shipped_settings(self):
+        shipped = (Path(SCRIPT).parent / "appearance.conf").read_text()
+        self.assertIn("[TaskManager]\ncurrentDesktopTasksOnly=true\n", shipped)
 
     def test_a_new_account_is_seeded_with_the_current_names(self):
         self.start()

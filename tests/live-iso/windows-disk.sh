@@ -28,6 +28,9 @@
 #                  (two hex digits, default 00) makes the GUIDs unique per layout
 # Filler goes to EFI/HP/filler.bin (HP_FILES=1) or EFI/Microsoft/Recovery/filler.bin, never to
 # the EFI/ top level, where it would look like another OS.
+# WIN_BITLOCKER=1 (the default; 0 turns it off) writes a BitLocker volume header into the first
+# sectors of the data partition, so blkid reports TYPE=BitLocker as it does on a real Windows disk.
+# The header is written before the hashes are taken, so check-windows.sh also proves it unchanged.
 set -euo pipefail
 f=$1
 DISK_SIZE=${DISK_SIZE:-80G}
@@ -134,11 +137,33 @@ if [ "$SECOND_ESP_MB" -gt 0 ]; then
   fi
 fi
 start3=$(sgdisk -i 3 "$f" | awk '/First sector/ {print $3}')
-: > "$f.sums"
 for i in $(seq 0 15); do
   off=$(( start3 * 512 + i * 1536 * 1024 * 1024 ))
   content 1048576 | dd of="$f" bs=1M seek=$((off / 1048576)) conv=notrunc status=none
+done
+if [ "${WIN_BITLOCKER:-1}" = 1 ]; then
+  # What libblkid's bitlocker probe reads (util-linux libblkid/src/superblocks/bitlocker.c): the
+  # Windows 7 header at sector 0 ("\xeb\x58\x90-FVE-FS-", FVE metadata offset at byte 176, a
+  # multiple of 64), and at that offset the "-FVE-FS-" metadata block with a 48-byte header.
+  python3 - "$f" $((start3 * 512)) <<'PY'
+import struct, sys
+f, base = open(sys.argv[1], "r+b"), int(sys.argv[2])
+h = bytearray(512)
+h[0:3] = b"\xeb\x58\x90"; h[3:11] = b"-FVE-FS-"
+h[160:176] = bytes(range(16)); struct.pack_into("<Q", h, 176, 16384)
+f.seek(base); f.write(h)
+m = bytearray(112); m[0:8] = b"-FVE-FS-"; struct.pack_into("<H", m, 10, 2)
+struct.pack_into("<IIII", m, 64, 48, 1, 48, 48); m[80:96] = bytes(range(16, 32))
+f.seek(base + 16384); f.write(m)
+PY
+fi
+: > "$f.sums"
+for i in $(seq 0 15); do
+  off=$(( start3 * 512 + i * 1536 * 1024 * 1024 ))
   echo "$off $(dd if="$f" bs=1M skip=$((off / 1048576)) count=1 status=none | sha256sum | cut -c1-64)" >> "$f.sums"
 done
 echo "bootmgfw $(sha256sum < "$f.bootmgfw" | cut -c1-64)" >> "$f.sums"
 sgdisk -p "$f" | tail -5
+if [ "${WIN_BITLOCKER:-1}" = 1 ]; then
+  echo "data partition: BitLocker header, blkid says $(blkid -p -o value -s TYPE --offset $((start3 * 512)) "$f")"
+fi

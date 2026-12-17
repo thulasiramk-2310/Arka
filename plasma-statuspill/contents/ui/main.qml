@@ -40,8 +40,11 @@ PlasmoidItem {
     readonly property int total: R.ROWS.length
     // "ok", "partial" or "none"
     readonly property string level: stale ? "none" : configured === total ? "ok" : "partial"
+    // Set only for a fresh check in which arkad's test lookup failed.
+    readonly property string dnsHelp: stale ? "" : R.dnsHelp(values.DnsStatus)
     readonly property string label: !values ? i18n("Privacy status unavailable")
                                  : stale ? i18n("Privacy check is out of date")
+                                 : dnsHelp !== "" ? i18n("Privacy: a name lookup failed, open to see")
                                  : configured === total ? i18n("Privacy: %1 of %2 settings in place", configured, total)
                                  : i18n("Privacy: %1 of %2 settings in place, open to see which", configured, total)
     readonly property string heading: !values ? i18n("Can't check right now")
@@ -127,6 +130,14 @@ PlasmoidItem {
             text: root.note
             color: Kirigami.Theme.disabledTextColor
             font: Kirigami.Theme.smallFont
+            wrapMode: Text.WordWrap
+        }
+        Text {
+            Layout.fillWidth: true
+            visible: root.dnsHelp !== ""
+            text: root.dnsHelp
+            color: Kirigami.Theme.neutralTextColor
+            font: Kirigami.Theme.defaultFont
             wrapMode: Text.WordWrap
         }
         ColumnLayout {

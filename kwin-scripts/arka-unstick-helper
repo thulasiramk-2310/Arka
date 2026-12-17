@@ -1,0 +1,115 @@
+#!/usr/bin/python3 -I
+"""arka-unstick PID: free a browser that stopped answering, without losing its tabs.
+
+Brave, Chrome, Edge and apps built on them (VS Code, Discord) draw through a separate graphics process. When
+one of their windows closes, the browser waits for that process with no time limit, so if it is stuck the
+whole browser freezes (seen on 13 December 2026 with Brave 1.101.63). The browser starts a new graphics
+process by itself when the old one ends, so ending the stuck one is enough.
+
+Started by the arka-unstick KWin script when a window stops answering. Does nothing when the program is not
+such a browser, is busy rather than waiting, or was already helped twice in the last ten minutes.
+"""
+import os
+import re
+import signal
+import sys
+import time
+from pathlib import Path
+
+PROC = Path("/proc")
+LIMIT, WINDOW = 2, 600
+
+
+def cmdline(pid):
+    try:
+        # Chromium rewrites its title, so the arguments can be joined by spaces or by zero bytes
+        return (PROC / str(pid) / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def stat(pid):
+    """State letter, parent and processor time of the main thread, or None."""
+    try:
+        f = (PROC / str(pid) / "task" / str(pid) / "stat").read_text().rpartition(")")[2].split()
+        return f[0], int(f[1]), int(f[11]) + int(f[12])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def flatpak(pid):
+    try:
+        m = re.search(r"app-flatpak-(.+)-\d+\.scope", (PROC / str(pid) / "cgroup").read_text())
+        return m and m.group(1)
+    except OSError:
+        return None
+
+
+def graphics_processes(pid):
+    """The graphics processes that belong to this browser: its descendants, or the same Flatpak app's."""
+    mine, app = [], flatpak(pid)
+    for p in PROC.iterdir():
+        if not p.name.isdigit() or int(p.name) == pid or "--type=gpu-process" not in cmdline(p.name):
+            continue
+        try:
+            if p.stat().st_uid != os.getuid():
+                continue
+        except OSError:
+            continue
+        up, steps = int(p.name), 0
+        while up > 1 and up != pid and steps < 20:
+            s = stat(up)
+            up, steps = (s[1] if s else 0), steps + 1
+        # inside Flatpak the process can hang off the sandbox helper instead of the browser
+        if up == pid or (app and flatpak(p.name) == app):
+            mine.append(int(p.name))
+    return mine
+
+
+def waiting(pid, seconds=2.0):
+    """True when the main thread sleeps the whole time: stuck on something, not working."""
+    first = now = stat(pid)
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        time.sleep(0.1)
+        now = stat(pid)
+        if not first or not now or now[0] != "S":
+            return False
+    return now[2] - first[2] <= 1
+
+
+def allowed(name):
+    log = Path(os.environ.get("XDG_RUNTIME_DIR", "/nonexistent")) / f"arka-unstick-{name}"
+    try:
+        times = [t for t in map(float, log.read_text().split()) if 0 <= time.time() - t < WINDOW]
+    except (OSError, ValueError):
+        times = []
+    if len(times) >= LIMIT:
+        return False
+    log.write_text(" ".join(map(str, times + [time.time()])))
+    return True
+
+
+def main():
+    if len(sys.argv) != 2 or not sys.argv[1].isdigit():
+        sys.exit("usage: arka-unstick PID")
+    pid = int(sys.argv[1])
+    found = graphics_processes(pid)
+    if not found:
+        return print(f"{pid} has no separate graphics process, leaving it alone")
+    if not waiting(pid):
+        return print(f"{pid} is busy or answering again, leaving it alone")
+    name = re.sub(r"[^A-Za-z0-9.]", "_", flatpak(pid) or Path(cmdline(pid).split(" ")[0]).name)
+    if not allowed(name):
+        return print(f"{name} was already helped {LIMIT} times in {WINDOW // 60} minutes, leaving it alone")
+    for g in found:
+        s = stat(g)
+        print(f"{name} is waiting; ending its graphics process {g} (state {s[0] if s else '?'})")
+        try:
+            os.kill(g, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+if __name__ == "__main__":
+    main()

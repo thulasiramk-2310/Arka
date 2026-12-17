@@ -35,7 +35,7 @@ user account are not isolated from each other by this mechanism.
 
 The Firefox wrapper constructs a bubblewrap filesystem with read-only system
 files, limited `/etc`, temporary home directories and writable Downloads and profile folder
-(`~/.local/share/arka-firefox`; not bound with `--forget`). Symlinks for either are rejected. The inherited environment is cleared; only
+(`~/.local/share/arka-firefox`) and its cache (`~/.cache/arka-firefox`); neither is bound with `--forget`. Symlinks for any of them are rejected. The inherited environment is cleared; only
 locale, home, path and Wayland runtime variables are explicitly restored. API
 keys and arbitrary launcher environment variables are not passed to the browser.
 Environment-based proxy settings must instead be configured in the browser.
@@ -51,6 +51,13 @@ org.mozilla.firefox.* names; other bus calls are refused. Because that proxy is 
 only thing between the browser and the host session bus, a flaw in its filter would
 expose the bus. Picked-file grants persist until revoked (`flatpak documents
 --app=org.arka.SandboxedFirefox`, unverified until the VM test).
+
+The browser can use one graphics card: its render node (`/dev/dri/renderD*`) and seven
+small `/sys` files that identify it. A render node can draw and decode video; it can't
+read the screen or change the display, and the display node beside it is visible but
+can't be opened. It does let a compromised browser talk to the kernel's graphics
+driver, so a flaw there is a way out that drawing with the processor didn't have.
+We accept that because without it every page was drawn by the processor.
 
 Two limits of the portal path. (a) `--own=org.mozilla.firefox.*` lets the browser
 hand a URL to any other Firefox on the session bus, including a Flathub one; that

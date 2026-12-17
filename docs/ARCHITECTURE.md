@@ -83,7 +83,7 @@ auditable and boring on purpose. Config: `/etc/arkad/arkad.toml`
 Home is a tmpfs (real home invisible), /etc is an allowlist (no NetworkManager
 creds, no arkad config, no machine-id), /run is a tmpfs (the host session and
 system buses are not bound; a filtering proxy gives the browser only the file
-chooser), ~/Downloads and the profile folder ~/.local/share/arka-firefox (at ~/.config/mozilla; not bound with `firefox --forget`) are re-exposed rw, and files you have picked in
+chooser), ~/Downloads and the profile folder ~/.local/share/arka-firefox (at ~/.config/mozilla) and its cache ~/.cache/arka-firefox (at ~/.cache/mozilla; neither is bound with `firefox --forget`) are re-exposed rw, one graphics card's render node is passed in, and files you have picked in
 the file dialog arrive through the document portal. Wayland and audio sockets are passed through;
 direct audio-server access includes recording capability. The wrapper ships
 in the system image, but administrators and other browser installations can
@@ -124,7 +124,7 @@ A token change happens in the spec first, then both implementation layers.
 ## Boot chain
 
 GRUB (bootupd; systemd-boot blocked upstream, see PHASE3-FINDINGS.md) →
-UKI-capable kernel + initramfs with Plymouth (arkaos theme, rhgb quiet) →
+kernel + initramfs with Plymouth (arkaos theme, rhgb quiet) →
 composefs root pivot → systemd → sddm.service (arkaos QML theme) →
 Plasma Wayland session → arkad already active (system service since early boot).
 
