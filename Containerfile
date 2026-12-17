@@ -826,7 +826,9 @@ RUN ! rpm -qa --qf '%{NAME}\n' | grep -E '^(proj-data-|plasma-workspace-wallpape
 
 # The default image never contains or trusts RPM Fusion or NVIDIA's proprietary driver (that is the
 # separate arka-nvidia image). Fail here if a later install brings any of it in.
-RUN ! compgen -G '/etc/yum.repos.d/*rpmfusion*' >/dev/null && \
+# fedora-workstation-repositories (a KDE dependency) ships rpmfusion-nonfree-*.repo files that are
+# disabled (enabled=0), so only an ENABLED RPM Fusion repo counts here.
+RUN ! grep -qs '^enabled *= *1' /etc/yum.repos.d/*rpmfusion* && \
     ! rpm -qa 'gpg-pubkey*' --qf '%{SUMMARY}\n' | grep -qi 'rpm fusion' && \
     ! rpm -qa --qf '%{NAME}\n' | grep -E '^(kmod-nvidia|akmod-nvidia|xorg-x11-drv-nvidia|nvidia-kmod|rpmfusion-)'
 
