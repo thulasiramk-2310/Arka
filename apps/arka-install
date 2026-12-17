@@ -2,6 +2,8 @@
 """arka: install apps from Flathub, after showing what each one can reach.
 
     arka install APP [--yes] [--any]   show what APP can reach, ask, then install it
+    arka size APP [--any]              say how much installing APP downloads now; prints
+                                       `ARKA-SIZE <total bytes> <app bytes>`
     arka remove APP [--data]           remove APP (--data also deletes its saved data)
     arka search [WORDS]                list the apps ArkaOS suggests
     arka info APP                      show what APP can reach, change nothing
@@ -25,6 +27,7 @@ import sys
 CATALOG = os.environ.get("ARKA_APPS_CATALOG", "/usr/share/arkaos/apps.json")
 LOCALE_CONF = os.environ.get("ARKA_LOCALE_CONF", "/etc/locale.conf")
 REMOTE = "flathub"
+SIZE_TAG = "ARKA-SIZE"
 REMOTE_URL = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 
 # Plain words for what a Flatpak permission lets an app do. "wide" ones are listed
@@ -241,9 +244,9 @@ class Progress:
             self.say(now)
 
 
-def install_with_progress(app_id):
-    """Install through Flatpak's own library, printing "progress N" lines (N is 0 to 100) for the
-    App Library. Returns the exit code, or None when the library isn't here to be used."""
+def _transaction(app_id):
+    """(transaction, Flatpak, GLib, ref) for installing app_id for the user, or None when
+    libflatpak can't be imported. The caller adds the ref and runs it."""
     try:
         import gi
         gi.require_version("Flatpak", "1.0")
@@ -253,6 +256,51 @@ def install_with_progress(app_id):
     code, ref, err = flatpak("remote-info", "--user", "--show-ref", REMOTE, app_id, capture=True)
     if code != 0:
         die(f"couldn't read {app_id} on Flathub: " + (err.strip().splitlines() or ["unknown error"])[-1])
+    tx = Flatpak.Transaction.new_for_installation(Flatpak.Installation.new_user(None), None)
+    tx.set_no_interaction(True)
+    tx.add_default_dependency_sources()
+    tx.connect("choose-remote-for-ref", lambda *_: 0)
+    return tx, Flatpak, GLib, ref.strip()
+
+
+def cmd_size(args):
+    """Print "ARKA-SIZE <total bytes> <app bytes>": what installing APP would download on this
+    computer now, in all and for the app itself (its runtimes not installed yet are in the total).
+    Nothing is downloaded: the transaction is stopped once it knows what it would fetch."""
+    if not args or args[0].startswith("-"):
+        die("usage: arka size APP [--any]")
+    app = resolve(args[0], "--any" in args)
+    ensure_remote()
+    made = _transaction(app["id"])
+    if made is None:
+        die("libflatpak isn't available, so the size can't be worked out.")
+    tx, Flatpak, GLib, ref = made
+    sizes = []
+
+    def ready(t):
+        for op in t.get_operations():
+            sizes.append((op.get_ref() == ref, _expected(op)))
+        return False   # stop here: only the size was wanted
+
+    tx.connect("ready", ready)
+    try:
+        tx.add_install(REMOTE, ref, None)
+        tx.run(None)
+    except GLib.Error as e:
+        if e.matches(Flatpak.error_quark(), Flatpak.Error.ALREADY_INSTALLED):
+            sizes = []
+        elif not sizes:
+            die(f"couldn't work out the size of {app['id']}: {e.message}")
+    print(f"{SIZE_TAG} {sum(s for _, s in sizes)} {sum(s for own, s in sizes if own)}")
+
+
+def install_with_progress(app_id):
+    """Install through Flatpak's own library, printing "progress N" lines (N is 0 to 100) for the
+    App Library. Returns the exit code, or None when the library isn't here to be used."""
+    made = _transaction(app_id)
+    if made is None:
+        return None
+    tx, Flatpak, GLib, ref = made
     ops, progress = [], []
 
     def ready(tx):
@@ -278,13 +326,9 @@ def install_with_progress(app_id):
         return False
 
     try:
-        tx = Flatpak.Transaction.new_for_installation(Flatpak.Installation.new_user(None), None)
-        tx.set_no_interaction(True)
-        tx.add_default_dependency_sources()
         tx.connect("ready", ready)
         tx.connect("new-operation", new_operation)
         tx.connect("operation-error", operation_error)
-        tx.connect("choose-remote-for-ref", lambda *_: 0)
         tx.add_install(REMOTE, ref.strip(), None)
         tx.run(None)
     except GLib.Error as e:
@@ -318,7 +362,7 @@ def cmd_list(_args):
     print(out.strip() or "No apps installed with arka yet.")
 
 
-COMMANDS = {"install": cmd_install, "remove": cmd_remove, "search": cmd_search, "info": cmd_info, "list": cmd_list}
+COMMANDS = {"install": cmd_install, "size": cmd_size, "remove": cmd_remove, "search": cmd_search, "info": cmd_info, "list": cmd_list}
 
 
 def _expected(op):

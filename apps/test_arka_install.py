@@ -1,4 +1,8 @@
+import contextlib
 import importlib.machinery
+import io
+import types
+from unittest import mock
 import importlib.util
 import os
 import tempfile
@@ -128,6 +132,36 @@ class ExpectedSize(unittest.TestCase):
         self.assertEqual(arka._expected(self.Op("runtime/org.gnome.Platform.Locale/x86_64/50", 386990548)), 386990548)
         self.assertEqual(arka._expected(self.Op("runtime/org.gnome.Platform/x86_64/50", 421295676, ["/x"])), 421295676)
         self.assertEqual(arka._expected(self.Op("app/com.visualstudio.code/x86_64/stable", 271148767)), 271148767)
+
+
+class Size(unittest.TestCase):
+    def test_size_line_counts_runtimes_not_yet_installed(self):
+        Op = ExpectedSize.Op
+        ops = [Op("app/com.visualstudio.code/x86_64/stable", 271148767),
+               Op("runtime/org.gnome.Platform/x86_64/50", 421295676),
+               Op("runtime/org.gnome.Platform.Locale/x86_64/50", 386990548, ["/en"])]
+
+        class Err(Exception):
+            message = "aborted"
+            def matches(self, *_): return False
+
+        class Tx:
+            def connect(self, name, cb): self.cb = cb
+            def add_install(self, *a): pass
+            def run(self, _):
+                self.cb(types.SimpleNamespace(get_operations=lambda: ops))
+                raise Err()
+
+        glib = types.SimpleNamespace(Error=Err)
+        flat = types.SimpleNamespace(error_quark=lambda: 0, Error=types.SimpleNamespace(ALREADY_INSTALLED=1))
+        made = (Tx(), flat, glib, "app/com.visualstudio.code/x86_64/stable")
+        out = io.StringIO()
+        with mock.patch.object(arka, "_transaction", return_value=made), \
+             mock.patch.object(arka, "ensure_remote"), \
+             mock.patch.object(arka, "resolve", return_value={"id": "com.visualstudio.code"}), \
+             contextlib.redirect_stdout(out):
+            arka.cmd_size(["com.visualstudio.code", "--any"])
+        self.assertEqual(out.getvalue().strip(), "ARKA-SIZE 692444443 271148767")
 
 
 if __name__ == "__main__":
