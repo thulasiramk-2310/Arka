@@ -1078,14 +1078,15 @@ impl JobPage {
     /// Everything fetched is not everything done: Flatpak still puts the parts in place.
     fn show(&self, done: u64, total: u64, step: u32, steps: u32, left: Option<&str>) {
         self.bar.set_fraction((done as f64 / total.max(1) as f64).clamp(0.0, 1.0));
-        let text = if done >= total && step >= steps {
-            "Finishing…".to_string()
+        let (text, note) = if done >= total && step >= steps {
+            // Nothing is left to download, so a time left would only be stale.
+            ("Finishing…".to_string(), note_text(step, steps, None))
         } else {
-            format!("{} of {}", glib::format_size(done), glib::format_size(total))
+            (format!("{} of {}", glib::format_size(done), glib::format_size(total)), note_text(step, steps, left))
         };
         self.text.set_label(&text);
         self.bar.update_property(&[gtk4::accessible::Property::Label(&text)]);
-        self.note.set_label(&note_text(step, steps, left));
+        self.note.set_label(&note);
     }
 }
 
