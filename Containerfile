@@ -114,7 +114,8 @@ COPY kwin-scripts/arka-showdesktop /usr/share/kwin/scripts/arka-showdesktop
 COPY kwin-scripts/arka-showdesktop-keys /usr/libexec/arka-showdesktop-keys
 COPY autostart/arka-showdesktop-keys.desktop /etc/xdg/autostart/arka-showdesktop-keys.desktop
 # The app in front gets a larger share of the processor and disk when apps compete: arka-priority marks its
-# cgroup and uresourced does the weighting.
+# cgroup and uresourced does the weighting. A KWin script reports the window in front.
+COPY kwin-scripts/arka-focus /usr/share/kwin/scripts/arka-focus
 COPY systemd/arka-priority.service /usr/lib/systemd/user/arka-priority.service
 COPY systemd/dbus-1-org.arka.Priority.service /usr/share/dbus-1/services/org.arka.Priority.service
 # A browser whose graphics process is stuck freezes with all its tabs, and KDE only offers to end the whole

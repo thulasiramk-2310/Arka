@@ -1,0 +1,14 @@
+{
+    "KPlugin": {
+        "Id": "arka-focus",
+        "Name": "Focus priority",
+        "Description": "Tells the ArkaOS priority service which window is in front, so that app gets a larger share of the processor when apps compete.",
+        "Authors": [{ "Name": "ArkaOS" }],
+        "EnabledByDefault": true,
+        "License": "MIT",
+        "Version": "1.0"
+    },
+    "KPackageStructure": "KWin/Script",
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js"
+}
