@@ -5,6 +5,7 @@ use adw::prelude::*;
 use std::process::Command;
 
 mod battery;
+mod battery_saver;
 mod desktop;
 
 const APP_ID: &str = "org.arka.settings";
@@ -842,6 +843,8 @@ fn page_battery() -> gtk4::Widget {
         });
     }
 
+    b.append(&saver_group());
+
     // Read when the page is shown, so a change made elsewhere is not stale.
     let out = b.upcast::<gtk4::Widget>();
     {
@@ -849,6 +852,92 @@ fn page_battery() -> gtk4::Widget {
         out.connect_map(move |_| { if !busy.get() { refresh(None); } });
     }
     out
+}
+
+/// The "Battery saver" group. Hidden while org.arka.Priority is neither on the session bus nor startable.
+fn saver_group() -> adw::PreferencesGroup {
+    use gtk4::gio;
+    const NAME: &str = "org.arka.Priority";
+    const IFACE: &str = "org.arka.Priority";
+    let group = adw::PreferencesGroup::new();
+    group.set_title(battery_saver::GROUP_TITLE);
+    group.set_visible(false);
+    let row = adw::SwitchRow::new();
+    row.set_title(battery_saver::ROW_TITLE);
+    group.add(&row);
+
+    let on_battery = std::rc::Rc::new(std::cell::Cell::new(true)); // unknown counts as battery
+    let busy = std::rc::Rc::new(std::cell::Cell::new(false)); // the code, not the user, moves the switch
+    let note: std::rc::Rc<std::cell::RefCell<Option<&'static str>>> = Default::default();
+    let svc: std::rc::Rc<std::cell::RefCell<Option<gio::DBusProxy>>> = Default::default();
+
+    let refresh = {
+        let (row, on_battery, busy, note, svc) = (row.clone(), on_battery.clone(), busy.clone(), note.clone(), svc.clone());
+        std::rc::Rc::new(move || {
+            let Some(p) = svc.borrow().clone() else { return };
+            let flag = |n: &str| p.cached_property(n).and_then(|v| v.get::<bool>()).unwrap_or(false);
+            let v = battery_saver::view(on_battery.get(), flag("Active"), flag("BatterySaver"));
+            busy.set(true);
+            row.set_active(v.active);
+            row.set_sensitive(v.sensitive);
+            row.set_subtitle(note.borrow_mut().take().unwrap_or(v.subtitle));
+            busy.set(false);
+        })
+    };
+
+    // The service: load it (this starts it through D-Bus activation when it is not running).
+    {
+        let (group, svc, refresh) = (group.clone(), svc.clone(), refresh.clone());
+        glib::spawn_future_local(async move {
+            let Ok(p) = gio::DBusProxy::for_bus_future(
+                gio::BusType::Session, gio::DBusProxyFlags::NONE, None, NAME, "/org/arka/Priority", IFACE,
+            ).await else { return };
+            if p.name_owner().is_none() { return; }
+            let r = refresh.clone();
+            p.connect_local("g-properties-changed", false, move |_| { r(); None });
+            *svc.borrow_mut() = Some(p);
+            group.set_visible(true);
+            refresh();
+        });
+    }
+    // UPower: OnBattery.
+    {
+        let (on_battery, refresh) = (on_battery.clone(), refresh.clone());
+        glib::spawn_future_local(async move {
+            let Ok(u) = gio::DBusProxy::for_bus_future(
+                gio::BusType::System, gio::DBusProxyFlags::DO_NOT_AUTO_START, None,
+                "org.freedesktop.UPower", "/org/freedesktop/UPower", "org.freedesktop.UPower",
+            ).await else { return };
+            let read = {
+                let (u, on_battery) = (u.clone(), on_battery.clone());
+                move || if let Some(v) = u.cached_property("OnBattery").and_then(|v| v.get::<bool>()) { on_battery.set(v) }
+            };
+            read();
+            let (r2, read2) = (refresh.clone(), read.clone());
+            u.connect_local("g-properties-changed", false, move |_| { read2(); r2(); None });
+            refresh();
+        });
+    }
+    // The user flips the switch.
+    {
+        let (busy, svc, refresh, note) = (busy.clone(), svc.clone(), refresh.clone(), note.clone());
+        row.connect_active_notify(move |row| {
+            if busy.get() { return; }
+            let Some(p) = svc.borrow().clone() else { return };
+            let want = row.is_active();
+            let (refresh, note) = (refresh.clone(), note.clone());
+            glib::spawn_future_local(async move {
+                let args = (IFACE, "BatterySaver", glib::Variant::from(want).to_variant()).to_variant();
+                let res = p.call_future(
+                    "org.freedesktop.DBus.Properties.Set", Some(&args), gio::DBusCallFlags::NONE, 3000,
+                ).await;
+                if res.is_err() { *note.borrow_mut() = Some(battery_saver::ERROR_TEXT); }
+                // Show what the service reports, not what was asked for.
+                refresh();
+            });
+        });
+    }
+    group
 }
 
 fn page_internet() -> gtk4::Widget {
