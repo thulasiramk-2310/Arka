@@ -7,7 +7,7 @@
 #include <KConfigWatcher>
 #include <KSharedConfig>
 
-#include <QAction>
+#include <QPointF>
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusPendingCall>
@@ -16,6 +16,8 @@
 #include <string_view>
 
 #include <input.h>
+#include <input_event.h>
+#include <input_event_spy.h>
 #include <plugin.h>
 #include <virtualdesktops.h>
 
@@ -33,7 +35,11 @@ namespace
 using ArkaGestures::Action;
 using ArkaGestures::Direction;
 
-class ArkaGesturesPlugin : public KWin::Plugin
+// KWin's own swipe shortcuts cannot be used here: its recognizer drops every registered
+// gesture whose direction is not the one being swiped, and globalshortcuts.cpp wires that
+// "cancelled" signal to QAction::trigger too, so both actions fire on every swipe.
+// A spy only watches (it never takes the event), so KWin's own gestures keep working.
+class ArkaGesturesPlugin : public KWin::Plugin, public KWin::InputEventSpy
 {
     Q_OBJECT
 public:
@@ -48,21 +54,36 @@ public:
         });
         reload();
 
-        m_overview = makeAction(Direction::Up, KWin::SwipeDirection::Up);
-        m_showDesktop = makeAction(Direction::Down, KWin::SwipeDirection::Down);
+        KWin::input()->installInputEventSpy(this);
+    }
+
+    void swipeGestureBegin(KWin::PointerSwipeGestureBeginEvent *event) override
+    {
+        m_fingers = event->fingerCount;
+        m_delta = QPointF();
+    }
+
+    void swipeGestureUpdate(KWin::PointerSwipeGestureUpdateEvent *event) override
+    {
+        m_delta += event->delta;
+    }
+
+    void swipeGestureEnd(KWin::PointerSwipeGestureEndEvent *) override
+    {
+        const int fingers = m_fingers;
+        const QPointF delta = m_delta;
+        m_fingers = 0;
+        m_delta = QPointF();
+        trigger(fingers, ArkaGestures::directionFromDelta(delta.x(), delta.y()));
+    }
+
+    void swipeGestureCancelled(KWin::PointerSwipeGestureCancelEvent *) override
+    {
+        m_fingers = 0;
+        m_delta = QPointF();
     }
 
 private:
-    QAction *makeAction(Direction direction, KWin::SwipeDirection kwinDirection)
-    {
-        auto *action = new QAction(this);
-        connect(action, &QAction::triggered, this, [this, direction]() {
-            trigger(direction);
-        });
-        KWin::input()->registerTouchpadSwipeShortcut(kwinDirection, 3, action);
-        return action;
-    }
-
     void reload()
     {
         m_config->reparseConfiguration();
@@ -70,11 +91,11 @@ private:
         qCInfo(ARKA_GESTURES) << "gestures" << (m_enabled ? "on" : "off");
     }
 
-    void trigger(Direction direction)
+    void trigger(int fingers, Direction direction)
     {
         const auto *manager = KWin::VirtualDesktopManager::self();
         const int gridHeight = manager ? manager->grid().height() : 1;
-        const Action action = ArkaGestures::decide(3, direction, gridHeight, m_enabled);
+        const Action action = ArkaGestures::decide(fingers, direction, gridHeight, m_enabled);
         if (action == Action::None) {
             return;
         }
@@ -94,8 +115,8 @@ private:
     KSharedConfig::Ptr m_config;
     KConfigWatcher::Ptr m_watcher;
     bool m_enabled = true;
-    QAction *m_overview = nullptr;
-    QAction *m_showDesktop = nullptr;
+    int m_fingers = 0;
+    QPointF m_delta;
 };
 
 class ArkaGesturesFactory : public KWin::PluginFactory

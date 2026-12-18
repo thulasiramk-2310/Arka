@@ -3,7 +3,7 @@
 
 namespace ArkaGestures {
 
-enum class Direction { Up, Down, Left, Right };
+enum class Direction { None, Up, Down, Left, Right };
 enum class Action { None, Overview, ShowDesktop };
 
 // fingers/direction: the swipe. gridHeight: rows of the virtual desktop grid.
@@ -22,6 +22,25 @@ inline Action decide(int fingers, Direction direction, int gridHeight, bool enab
     default:
         return Action::None;
     }
+}
+
+// Direction of a finished swipe from the summed touchpad delta (y grows downwards, as in KWin).
+// Nothing if it was too short or not clearly more vertical than horizontal, so a diagonal or
+// accidental brush does not fire. A cancelled swipe never reaches here.
+inline Direction directionFromDelta(double dx, double dy, double minDistance = 100.0, double dominance = 2.0)
+{
+    const double ax = dx < 0 ? -dx : dx;
+    const double ay = dy < 0 ? -dy : dy;
+    if (ax < minDistance && ay < minDistance) {
+        return Direction::None;
+    }
+    if (ay >= ax * dominance && ay >= minDistance) {
+        return dy < 0 ? Direction::Up : Direction::Down;
+    }
+    if (ax >= ay * dominance && ax >= minDistance) {
+        return dx < 0 ? Direction::Left : Direction::Right;
+    }
+    return Direction::None;
 }
 
 // Shortcut name as registered in kglobalaccel (component "kwin").
