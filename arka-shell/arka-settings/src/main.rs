@@ -5,6 +5,7 @@ use adw::prelude::*;
 use std::process::Command;
 
 mod battery;
+mod desktop;
 
 const APP_ID: &str = "org.arka.settings";
 
@@ -67,6 +68,7 @@ fn build_ui(app: &adw::Application) {
     pages.extend([
         ("General",    "preferences-system-symbolic"),
         ("Appearance", "applications-graphics-symbolic"),
+        ("Desktop",    "view-grid-symbolic"),
         ("Privacy",    "security-high-symbolic"),
         ("Internet",   "network-wireless-symbolic"),
         ("Updates",    "system-software-update-symbolic"),
@@ -103,6 +105,7 @@ fn build_ui(app: &adw::Application) {
     if battery { stack.add_named(&page_battery(), Some("Battery")); }
     stack.add_named(&page_general(),         Some("General"));
     stack.add_named(&page_appearance(&window), Some("Appearance"));
+    stack.add_named(&page_desktop(),    Some("Desktop"));
     stack.add_named(&page_privacy(),    Some("Privacy"));
     stack.add_named(&page_internet(),   Some("Internet"));
     stack.add_named(&page_updates(),    Some("Updates"));
@@ -685,6 +688,64 @@ fn set_motion_reduced(on: bool) -> bool {
     }
     // Windows and the shell pick the new value up when KWin is told to reread its settings.
     run_ok("dbus-send", &["--session", "--type=method_call", "--dest=org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
+}
+
+fn page_desktop() -> gtk4::Widget {
+    let b = page_box("Desktop", "ArkaOS's own desktop programs and helpers. Each switch changes only the one thing it names.");
+
+    let programs = adw::PreferencesGroup::new();
+    programs.set_title("Programs");
+    for (i, a) in desktop::AUTOSTARTS.iter().enumerate() {
+        let row = adw::SwitchRow::new();
+        row.set_title(a.title);
+        row.set_subtitle(a.subtitle);
+        row.set_active(desktop::is_on(a));
+        row.connect_active_notify(move |row| {
+            let want = row.is_active();
+            if want == desktop::is_on(&desktop::AUTOSTARTS[i]) { return; }
+            let row = row.clone();
+            row.set_sensitive(false);
+            glib::spawn_future_local(async move {
+                let ok = gtk4::gio::spawn_blocking(move || desktop::set(&desktop::AUTOSTARTS[i], want)).await.unwrap_or(false);
+                // The switch shows what is now set, not what was asked.
+                row.set_active(desktop::is_on(&desktop::AUTOSTARTS[i]));
+                row.set_sensitive(true);
+                row.set_subtitle(if ok { desktop::AUTOSTARTS[i].subtitle } else { "Couldn't change this." });
+            });
+        });
+        programs.add(&row);
+    }
+    b.append(&programs);
+
+    let helpers_now = desktop::scripts_now();
+    if !helpers_now.is_empty() {
+        let helpers = adw::PreferencesGroup::new();
+        helpers.set_title("Window helpers");
+        for (script, on) in helpers_now {
+            let id = script.id;
+            let row = adw::SwitchRow::new();
+            row.set_title(script.title);
+            row.set_subtitle(script.subtitle);
+            row.set_active(on);
+            row.connect_active_notify(move |row| {
+                let s = desktop::SCRIPTS.iter().find(|s| s.id == id).expect("known script");
+                let want = row.is_active();
+                if want == desktop::script_state(s) { return; }
+                let row = row.clone();
+                row.set_sensitive(false);
+                glib::spawn_future_local(async move {
+                    let s = desktop::SCRIPTS.iter().find(|s| s.id == id).expect("known script");
+                    let ok = gtk4::gio::spawn_blocking(move || desktop::set_script(s, want)).await.unwrap_or(false);
+                    row.set_active(desktop::script_state(s));
+                    row.set_sensitive(true);
+                    row.set_subtitle(if ok { s.subtitle } else { "Couldn't change this." });
+                });
+            });
+            helpers.add(&row);
+        }
+        b.append(&helpers);
+    }
+    b.upcast()
 }
 
 fn page_privacy() -> gtk4::Widget {
