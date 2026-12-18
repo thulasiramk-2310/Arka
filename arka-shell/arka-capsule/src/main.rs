@@ -6,9 +6,10 @@ mod catalog;
 mod perms;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk4::{gio, glib};
@@ -104,10 +105,15 @@ struct St {
 /// An install under way, and the open app pages that show it.
 #[derive(Default)]
 struct Job {
-    percent: Option<u32>,
+    /// The last ARKA-PROGRESS: bytes done, bytes expected, part, parts.
+    last: Option<(u64, u64, u32, u32)>,
+    /// (when, bytes done) over the last SPEED_WINDOW, for the time left.
+    samples: VecDeque<(Instant, u64)>,
+    left: Option<String>,
     pages: Vec<JobPage>,
 }
 
+#[derive(Clone)]
 struct JobPage {
     actions: gtk4::Box,
     note: gtk4::Label,
@@ -361,9 +367,58 @@ async fn collect(from: gio::InputStream, mut line: impl FnMut(&str)) -> String {
     all
 }
 
-/// "progress 47", from `arka install --progress`.
-fn percent(line: &str) -> Option<u32> {
-    line.strip_prefix("progress ")?.trim().parse().ok().filter(|n| *n <= 100)
+/// "ARKA-PROGRESS <done> <expected> <part> <parts> <name>", from `arka install --progress`.
+fn parse_progress(line: &str) -> Option<(u64, u64, u32, u32)> {
+    let mut f = line.strip_prefix("ARKA-PROGRESS ")?.split_whitespace();
+    Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?))
+}
+
+/// The time left is worked out from the speed over this long, and shown once this much is known.
+const SPEED_WINDOW: Duration = Duration::from_secs(20);
+const SPEED_MIN: Duration = Duration::from_secs(5);
+
+/// Adds a sample and gives the time left at the speed over the last SPEED_WINDOW, or None
+/// until there is SPEED_MIN of it to go on.
+fn estimate(samples: &mut VecDeque<(Instant, u64)>, now: Instant, done: u64, total: u64) -> Option<String> {
+    samples.push_back((now, done));
+    while samples.len() > 2 && samples.front().is_some_and(|(t, _)| now.duration_since(*t) > SPEED_WINDOW) {
+        samples.pop_front();
+    }
+    let (t0, d0) = *samples.front()?;
+    let span = now.duration_since(t0);
+    if span < SPEED_MIN {
+        return None;
+    }
+    time_left(total.saturating_sub(done), done.saturating_sub(d0) as f64 / span.as_secs_f64())
+}
+
+/// Time left at the speed of the last few seconds, in words; None until there is a speed.
+fn time_left(left: u64, bytes_per_sec: f64) -> Option<String> {
+    if bytes_per_sec < 1.0 {
+        return None;
+    }
+    let secs = (left as f64 / bytes_per_sec).ceil() as u64;
+    Some(if secs < 45 {
+        "less than a minute left".into()
+    } else if secs < 3600 {
+        format!("about {} min left", secs.div_ceil(60))
+    } else {
+        format!("about {} h {} min left", secs / 3600, (secs % 3600).div_ceil(60).min(59))
+    })
+}
+
+/// The line under the buttons while installing: which part, and the time left.
+fn note_text(step: u32, steps: u32, left: Option<&str>) -> String {
+    let mut bits = Vec::new();
+    if steps > 1 && step > 0 {
+        bits.push(format!("Part {step} of {steps}"));
+    }
+    bits.extend(left.map(str::to_string));
+    if bits.is_empty() {
+        "Large apps can take several minutes.".into()
+    } else {
+        bits.join(" · ")
+    }
 }
 
 fn last_line(s: &str) -> String {
@@ -855,6 +910,18 @@ fn app_page(st: &S, a: &App) {
         facts.append(f);
     }
     body.append(&facts);
+    let dl_note = label("", &["caption", "dim-label"]);
+    dl_note.set_xalign(0.0);
+    dl_note.set_wrap(true);
+    dl_note.set_margin_top(8);
+    dl_note.set_visible(false);
+    body.append(&dl_note);
+    let disk_note = label("", &["caption", "dim-label"]);
+    disk_note.set_xalign(0.0);
+    disk_note.set_wrap(true);
+    disk_note.set_margin_top(4);
+    disk_note.set_visible(false);
+    body.append(&disk_note);
 
     let cols = grid(2);
     cols.add_css_class("al-text");
@@ -915,6 +982,7 @@ fn app_page(st: &S, a: &App) {
 
     let id = a.id.clone();
     let scope = st.scope.get();
+    let not_installed = !st.installed.borrow().contains_key(&a.id);
     glib::spawn_future_local(async move {
         let (ok, out, err) = run(&["flatpak", "remote-info", scope, "flathub", &id]).await;
         let pick = |key: &str| {
@@ -930,6 +998,20 @@ fn app_page(st: &S, a: &App) {
             dl.set_label("Unavailable");
             disk.set_label("Unavailable");
         }
+        // What installing it downloads on this computer now: the app plus the shared parts
+        // (runtimes) it needs that aren't here yet. Flathub's "Download Size" is the app alone.
+        if ok && not_installed && scope == "--user" {
+            let (sok, sout, _) = run(&["arka", "size", &id, "--any"]).await;
+            if let Some((total, app)) = sok.then(|| parse_size(&sout)).flatten() {
+                if total > 0 {
+                    dl.set_label(&glib::format_size(total));
+                    if let Some(text) = size_note(total, app) {
+                        dl_note.set_label(&text);
+                        dl_note.set_visible(true);
+                    }
+                }
+            }
+        }
         let (ok, meta, err2) = run(&["flatpak", "remote-info", "--show-metadata", scope, "flathub", &id]).await;
         while let Some(c) = reach_list.first_child() {
             reach_list.remove(&c);
@@ -939,6 +1021,11 @@ fn app_page(st: &S, a: &App) {
             reach_list.append(&label(&format!("Couldn't ask Flathub: {}", last_line(&why)), &["al-err"]));
             reach_list.append(&label("Nothing is installed without this list. Check the internet connection and open the app again.", &["caption", "dim-label"]));
             return;
+        }
+        if let (Some((extra, host)), Some(inst)) = (extra_data(&meta), parse_human_size(&disk.label())) {
+            disk.set_label(&format!("At least {}", glib::format_size(inst + extra)));
+            disk_note.set_label(&disk_note_text(&host, extra, inst + extra));
+            disk_note.set_visible(true);
         }
         for r in perms::parse(&meta) {
             let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
@@ -999,10 +1086,18 @@ impl JobPage {
         JobPage { actions: actions.clone(), note: note.clone(), text, bar }
     }
 
-    /// 100 is everything downloaded and put in place; Flatpak still tidies up after that.
-    fn show(&self, n: u32) {
-        self.bar.set_fraction(f64::from(n) / 100.0);
-        self.text.set_label(&if n < 100 { format!("Installing… {n}%") } else { "Finishing…".into() });
+    /// Everything fetched is not everything done: Flatpak still puts the parts in place.
+    fn show(&self, done: u64, total: u64, step: u32, steps: u32, left: Option<&str>) {
+        self.bar.set_fraction((done as f64 / total.max(1) as f64).clamp(0.0, 1.0));
+        let (text, note) = if done >= total && step >= steps {
+            // Nothing is left to download, so a time left would only be stale.
+            ("Finishing…".to_string(), note_text(step, steps, None))
+        } else {
+            (format!("{} of {}", glib::format_size(done), glib::format_size(total)), note_text(step, steps, left))
+        };
+        self.text.set_label(&text);
+        self.bar.update_property(&[gtk4::accessible::Property::Label(&text)]);
+        self.note.set_label(&note);
     }
 }
 
@@ -1013,8 +1108,8 @@ fn fill_actions(st: &S, a: &App, actions: &gtk4::Box, note: &gtk4::Label) {
         note.remove_css_class("al-err");
         note.set_label("Large apps can take several minutes.");
         let page = JobPage::new(actions, note);
-        if let Some(n) = job.percent {
-            page.show(n);
+        if let Some((done, total, step, steps)) = job.last {
+            page.show(done, total, step, steps, job.left.as_deref());
         }
         job.pages.push(page);
         return;
@@ -1038,10 +1133,15 @@ fn fill_actions(st: &S, a: &App, actions: &gtk4::Box, note: &gtk4::Label) {
                 let (st, a) = (st.clone(), a.clone());
                 glib::spawn_future_local(async move {
                     let (ok, out, err) = run_lines(&["arka", "install", &a.id, "--yes", "--any", "--progress"], |l| {
-                        if let (Some(n), Some(job)) = (percent(l), st.jobs.borrow_mut().get_mut(&a.id)) {
-                            job.percent = Some(n);
-                            job.pages.iter().for_each(|p| p.show(n));
-                        }
+                        let Some((done, total, step, steps)) = parse_progress(l).filter(|p| p.1 > 0) else { return };
+                        let mut jobs = st.jobs.borrow_mut();
+                        let Some(job) = jobs.get_mut(&a.id) else { return };
+                        job.last = Some((done, total, step, steps));
+                        job.left = estimate(&mut job.samples, Instant::now(), done, total);
+                        let left = job.left.clone();
+                        let pages = job.pages.clone();
+                        drop(jobs);
+                        pages.iter().for_each(|p| p.show(done, total, step, steps, left.as_deref()));
                     })
                     .await;
                     refresh_installed(&st).await;
@@ -1370,17 +1470,150 @@ fn about(st: &S) {
     d.present(Some(&st.window));
 }
 
+/// "ARKA-SIZE <total> <app>" from `arka size`.
+fn parse_size(out: &str) -> Option<(u64, u64)> {
+    let l = out.lines().find_map(|l| l.strip_prefix("ARKA-SIZE "))?;
+    let mut f = l.split_whitespace();
+    Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?))
+}
+
+/// Total size and host of the files an app downloads from its maker while it installs
+/// (the `[Extra Data]` group of its Flatpak metadata), if it has any.
+fn extra_data(meta: &str) -> Option<(u64, String)> {
+    let mut in_group = false;
+    let (mut size, mut host) = (0u64, String::new());
+    for l in meta.lines().map(str::trim) {
+        if l.starts_with('[') {
+            in_group = l == "[Extra Data]";
+            continue;
+        }
+        if !in_group {
+            continue;
+        }
+        let Some((k, v)) = l.split_once('=') else { continue };
+        if k.starts_with("size") && !k.starts_with("size-") {
+            size += v.trim().parse::<u64>().unwrap_or(0);
+        } else if k.starts_with("uri") && host.is_empty() {
+            host = v.split("//").nth(1).unwrap_or(v).split('/').next().unwrap_or("").to_string();
+        }
+    }
+    (size > 0).then_some((size, host))
+}
+
+/// Bytes from a size as Flatpak prints it ("19.1 MB", "1.8 GB", "512 bytes"; decimal units).
+fn parse_human_size(s: &str) -> Option<u64> {
+    let mut f = s.split_whitespace();
+    let n: f64 = f.next()?.replace(',', ".").parse().ok()?;
+    let mult = match f.next()?.to_ascii_lowercase().as_str() {
+        "bytes" | "byte" | "b" => 1.0,
+        "kb" => 1e3,
+        "mb" => 1e6,
+        "gb" => 1e9,
+        "tb" => 1e12,
+        _ => return None,
+    };
+    Some((n * mult).round() as u64)
+}
+
+/// Why "On disk" says "At least": Flathub's figure leaves out the files the app downloads from its maker.
+fn disk_note_text(host: &str, extra: u64, floor: u64) -> String {
+    let from = if host.is_empty() { "its maker".to_string() } else { host.to_string() };
+    format!(
+        "Flathub's size leaves out {} that the app downloads from {from} while it installs. Unpacked, those files usually take more, so expect at least {}.",
+        glib::format_size(extra),
+        glib::format_size(floor)
+    )
+}
+
+/// Says how much of a first install is shared parts, when that is most of it.
+fn size_note(total: u64, app: u64) -> Option<String> {
+    let shared = total.saturating_sub(app);
+    (shared > app / 4 && shared > 20_000_000).then(|| {
+        format!(
+            "About {} in all on this computer: {} for the app and {} of shared parts. Other apps that need the same version of those parts use this copy and don't download it again.",
+            glib::format_size(total),
+            glib::format_size(app),
+            glib::format_size(shared)
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn percent_reads_only_progress_lines() {
-        assert_eq!(percent("progress 0"), Some(0));
-        assert_eq!(percent("progress 47"), Some(47));
-        assert_eq!(percent("progress 100"), Some(100));
-        assert_eq!(percent("progress 101"), None);
-        assert_eq!(percent("progress"), None);
-        assert_eq!(percent("Source: Flathub, org.kde.kcalc."), None);
+    fn extra_data_sums_sizes_and_names_the_host() {
+        let meta = "[Application]\nname=com.visualstudio.code\n\n[Extra Data]\nname=code.deb\nchecksum=ab\nsize=263091182\nuri=https://update.code.visualstudio.com/1.151.0/linux-deb-x64/stable\n\n[Context]\nshared=network;\n";
+        assert_eq!(extra_data(meta), Some((263_091_182, "update.code.visualstudio.com".into())));
+        assert_eq!(extra_data("[Application]\nname=org.gnome.Calculator\n"), None);
+    }
+
+    #[test]
+    fn human_sizes_parse_in_decimal_units() {
+        assert_eq!(parse_human_size("19.1 MB"), Some(19_100_000));
+        assert_eq!(parse_human_size("1.8 GB"), Some(1_800_000_000));
+        assert_eq!(parse_human_size("512 bytes"), Some(512));
+        assert_eq!(parse_human_size("Not stated"), None);
+        assert_eq!(parse_human_size("19.1\u{a0}MB"), Some(19_100_000));
+    }
+
+    #[test]
+    fn disk_note_names_the_host_or_the_maker() {
+        // glib puts a no-break space between number and unit.
+        let t = disk_note_text("update.code.visualstudio.com", 263_091_182, 282_191_182).replace('\u{a0}', " ");
+        assert!(t.contains("update.code.visualstudio.com") && t.contains("263.1 MB") && t.contains("at least"), "{t}");
+        assert!(disk_note_text("", 1_000_000, 2_000_000).contains("its maker"));
+    }
+
+    #[test]
+    fn size_is_read_and_explained_only_when_shared_parts_matter() {
+        assert_eq!(parse_size("ARKA-SIZE 1248143260 271148767\n"), Some((1248143260, 271148767)));
+        assert_eq!(parse_size("error: no\n"), None);
+        let note = size_note(1_248_143_260, 271_148_767).unwrap();
+        assert!(note.contains("for the app") && note.contains("shared parts"), "{note}");
+        assert_eq!(size_note(60_000_000, 58_000_000), None);
+        assert_eq!(size_note(300_000_000, 290_000_000), None);
+        assert_eq!(size_note(0, 0), None);
+    }
+
+    #[test]
+    fn progress_fields_are_read_in_order() {
+        assert_eq!(
+            parse_progress("ARKA-PROGRESS 944287 1068092 1 1 com.github.tchx84.Flatseal"),
+            Some((944287, 1068092, 1, 1))
+        );
+        assert_eq!(parse_progress("ARKA-PROGRESS 0 0 0 0 "), Some((0, 0, 0, 0)));
+        assert_eq!(parse_progress("ARKA-PROGRESS 12 x 1 1"), None);
+        assert_eq!(parse_progress("progress 47"), None);
+        assert_eq!(parse_progress("Source: Flathub, org.kde.kcalc."), None);
+    }
+
+    #[test]
+    fn time_left_rounds_up_and_waits_for_a_speed() {
+        assert_eq!(time_left(1_000, 0.0), None);
+        assert_eq!(time_left(10_000_000, 1_000_000.0).as_deref(), Some("less than a minute left"));
+        assert_eq!(time_left(61_000_000, 1_000_000.0).as_deref(), Some("about 2 min left"));
+        assert_eq!(time_left(1_250_000_000, 1_250_000.0).as_deref(), Some("about 17 min left"));
+        assert_eq!(time_left(5_000_000_000, 1_000_000.0).as_deref(), Some("about 1 h 24 min left"));
+    }
+
+    #[test]
+    fn estimate_waits_five_seconds_then_uses_the_recent_speed() {
+        let t0 = Instant::now();
+        let mut s = VecDeque::new();
+        assert_eq!(estimate(&mut s, t0, 0, 71_000_000), None);
+        assert_eq!(estimate(&mut s, t0 + Duration::from_secs(3), 3_000_000, 71_000_000), None);
+        let left = estimate(&mut s, t0 + Duration::from_secs(10), 10_000_000, 71_000_000);
+        assert_eq!(left.as_deref(), Some("about 2 min left"));
+    }
+
+    #[test]
+    fn note_names_the_part_and_the_time_left() {
+        assert_eq!(note_text(0, 0, None), "Large apps can take several minutes.");
+        assert_eq!(note_text(1, 1, None), "Large apps can take several minutes.");
+        assert_eq!(note_text(2, 5, None), "Part 2 of 5");
+        assert_eq!(note_text(1, 1, Some("about 3 min left")), "about 3 min left");
+        assert_eq!(note_text(2, 5, Some("about 3 min left")), "Part 2 of 5 · about 3 min left");
     }
 }
