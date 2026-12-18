@@ -83,6 +83,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "arka-meeting"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "arka-oobe"
 version = "0.1.0"
 dependencies = [

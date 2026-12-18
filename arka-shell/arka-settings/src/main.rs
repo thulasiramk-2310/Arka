@@ -7,6 +7,7 @@ use std::process::Command;
 mod battery;
 mod battery_saver;
 mod desktop;
+mod meeting;
 
 const APP_ID: &str = "org.arka.settings";
 
@@ -73,6 +74,7 @@ fn build_ui(app: &adw::Application) {
         ("Privacy",    "security-high-symbolic"),
         ("Internet",   "network-wireless-symbolic"),
         ("Updates",    "system-software-update-symbolic"),
+        ("Meeting mode", "audio-headset-symbolic"),
         ("Developer tools", "applications-development-symbolic"),
         ("Advanced",   "utilities-terminal-symbolic"),
     ]);
@@ -110,6 +112,7 @@ fn build_ui(app: &adw::Application) {
     stack.add_named(&page_privacy(),    Some("Privacy"));
     stack.add_named(&page_internet(),   Some("Internet"));
     stack.add_named(&page_updates(),    Some("Updates"));
+    stack.add_named(&meeting::page(),   Some("Meeting mode"));
     stack.add_named(&page_developer(),  Some("Developer tools"));
     stack.add_named(&page_advanced(),   Some("Advanced"));
 
