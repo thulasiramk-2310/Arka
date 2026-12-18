@@ -26,6 +26,8 @@ on:
       - "scripts/test-network-settings.py"
       - "scripts/test-arka-wallpaper.py"
       - "arka-wallpaper"
+      - "arka-update-gate"
+      - "scripts/test-update-gate.py"
       - "sddm-theme-arkaos/**"
       - "scripts/test-login-sun.mjs"
       - "networkmanager/**"
@@ -68,6 +70,8 @@ on:
       - "scripts/test-network-settings.py"
       - "scripts/test-arka-wallpaper.py"
       - "arka-wallpaper"
+      - "arka-update-gate"
+      - "scripts/test-update-gate.py"
       - "sddm-theme-arkaos/**"
       - "scripts/test-login-sun.mjs"
       - "networkmanager/**"
@@ -119,6 +123,8 @@ jobs:
         run: python3 scripts/test-network-settings.py
       - name: Test the wallpaper helper's arguments and the place it picks from the time zone
         run: bash -n arka-wallpaper && python3 -I scripts/test-arka-wallpaper.py
+      - name: Test the update gate (battery, metered network, 3-day rule) against fakes
+        run: shellcheck arka-update-gate && sh -n arka-update-gate && python3 -I scripts/test-update-gate.py
       - name: Test the change that makes the clipboard history paste
         run: sh -n clipboard/patch-popup.sh && sh -n clipboard/build.sh && python3 -I scripts/test-clipboard-popup.py
       - name: Test the dock's start script
