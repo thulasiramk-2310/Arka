@@ -4,6 +4,44 @@ Nothing about speed, memory or battery has been measured on ArkaOS for the setti
 This page says what the image changes for battery and memory and which checks are still needed.
 A setting listed here is a setting the image ships, not a result.
 
+## The script
+
+`scripts/measure-baseline.sh` only reads. It changes no setting, starts or stops nothing and needs
+no root. Run it as the signed-in user, in the Plasma session.
+
+Without `--window` it prints one JSON record. It waits 60 seconds so the desktop can settle (change
+this with `--idle SECONDS`; add a note with `--note TEXT`), then records:
+
+- `systemd-analyze time` and the slowest units from `systemd-analyze blame`
+- memory from `/proc/meminfo` and the processes using the most memory (RSS)
+- enabled and running services, for the system and for the user
+- the number of processes, the kernel version and the CPU count
+- whether it runs in a VM (`systemd-detect-virt`)
+- the booted image and digest, when `rpm-ostree status` gives them
+- battery readings, when the machine has a battery
+
+A value it cannot read is `null`.
+
+With `--window SECONDS` it prints a plain text report of what the system did over that time:
+process starts, CPU time per systemd unit, wakeups per process, memory per process, memory
+pressure, zram, swap and page faults, RAPL energy and battery energy. Values the machine does not
+offer say "not available". It also lists a few programs by name (the ArkaOS format wheel, the
+privacy dot and tray, the dock and some KDE helpers) and says whether each ran.
+
+RSS counts shared memory once for every process that maps it. Adding up the RSS column gives more
+than the machine uses. For idle memory use `total` minus `available` from `memory_kb`.
+
+## What to record with every result
+
+- The exact image: the commit it was built from and the image digest. The script records the
+  digest when rpm-ostree gives it. Write the commit by hand.
+- VM or real hardware. For hardware, the model, CPU, memory and disk. For a VM, the host and the
+  VM's memory and CPU count.
+- The date, and whether it was the first boot after an update. The first boot after an update
+  does extra work and is slower.
+- For battery use on a laptop: charge the battery, unplug, close other apps, keep the screen
+  brightness the same between runs, and compare the battery energy over the same window.
+
 ## Settings the image ships for battery and memory
 
 Each line says what the setting does, not what it saves.
