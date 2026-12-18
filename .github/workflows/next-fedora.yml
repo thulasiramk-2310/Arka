@@ -3,6 +3,8 @@ name: Next Fedora
 # Early warning only. Builds the ArkaOS image on the next Fedora releases (45 and the
 # rawhide-based 46 tag) so a break shows up weeks before a rebase is needed.
 # Nothing is pushed or signed, and no secrets are used.
+# Note: the KWin gestures plugin (kwin-gestures) must rebuild for every KWin release; its
+# Containerfile stage and version guard fail this build when the next Fedora ships a different KWin.
 
 on:
   schedule:
