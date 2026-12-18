@@ -140,6 +140,7 @@ dependencies = [
  "arka-update",
  "gtk4",
  "libadwaita",
+ "serde_json",
 ]
 
 [[package]]

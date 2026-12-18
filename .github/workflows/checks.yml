@@ -29,6 +29,10 @@ on:
       - "arka-windows-app"
       - "scripts/test-windows-app.py"
       - "desktop-files/org.arka.windows-app.desktop"
+      - "arka-update-gate"
+      - "scripts/measure-baseline.sh"
+      - "scripts/test-measure-baseline.py"
+      - "scripts/test-update-gate.py"
       - "sddm-theme-arkaos/**"
       - "scripts/test-login-sun.mjs"
       - "networkmanager/**"
@@ -74,6 +78,10 @@ on:
       - "arka-windows-app"
       - "scripts/test-windows-app.py"
       - "desktop-files/org.arka.windows-app.desktop"
+      - "arka-update-gate"
+      - "scripts/measure-baseline.sh"
+      - "scripts/test-measure-baseline.py"
+      - "scripts/test-update-gate.py"
       - "sddm-theme-arkaos/**"
       - "scripts/test-login-sun.mjs"
       - "networkmanager/**"
@@ -127,6 +135,10 @@ jobs:
         run: bash -n arka-wallpaper && python3 -I scripts/test-arka-wallpaper.py
       - name: Test the Windows program handler against a fake flatpak
         run: python3 -m py_compile arka-windows-app && python3 -I scripts/test-windows-app.py
+      - name: Test the update gate (battery, metered network, 3-day rule) against fakes
+        run: shellcheck arka-update-gate && sh -n arka-update-gate && python3 -I scripts/test-update-gate.py
+      - name: Test the measurement script's window report against fake /proc and /sys trees
+        run: shellcheck scripts/measure-baseline.sh && python3 -I scripts/test-measure-baseline.py
       - name: Test the change that makes the clipboard history paste
         run: sh -n clipboard/patch-popup.sh && sh -n clipboard/build.sh && python3 -I scripts/test-clipboard-popup.py
       - name: Test the dock's start script

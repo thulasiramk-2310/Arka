@@ -357,6 +357,15 @@ if '--info-fd' in args:
         self.assertEqual(second.returncode, 0)
         self.assertIn('--clearenv', json.loads(out))
 
+    def test_policies_save_the_session_less_often_and_unload_tabs_under_memory_pressure(self):
+        prefs = json.loads((REPO / 'firefox-policies.json').read_text())['policies']['Preferences']
+        # Status "default": the user can still change them in about:config.
+        self.assertEqual(prefs['browser.sessionstore.interval'], {'Value': 60000, 'Status': 'default'})
+        self.assertEqual(prefs['browser.tabs.unloadOnLowMemory'], {'Value': True, 'Status': 'default'})
+        for name, pref in prefs.items():
+            self.assertEqual(sorted(pref), ['Status', 'Value'], name)
+            self.assertEqual(pref['Status'], 'default', name)
+
     def test_policies_send_the_file_dialog_through_the_portal(self):
         policies = json.loads((REPO / 'firefox-policies.json').read_text())['policies']
         self.assertEqual(policies['Preferences']['widget.use-xdg-desktop-portal.file-picker'],

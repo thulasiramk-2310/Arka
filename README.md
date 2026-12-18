@@ -27,7 +27,8 @@ bootc image with KDE Plasma on top, a small Rust daemon called
 The OS ships as one image. The root filesystem is read-only while the system
 runs. An update swaps in a whole new image, and the previous one stays so you
 can go back. `arkad` applies a handful of privacy settings and checks them
-again about once a minute. When it says a setting is *Configured*, that
+again about once a minute; the firewall is checked when firewalld reports a
+change and at least every 10 minutes. When it says a setting is *Configured*, that
 setting is in place. It does not mean your apps or your network traffic are
 private.
 
@@ -533,7 +534,8 @@ picture of what an app can reach.
 
 **`arkad` checks settings.** It tries to apply MAC randomization, strict
 DNS-over-TLS, a generic hostname, IPv6 temporary addresses and the ArkaOS
-firewall zone, then checks them again about every minute. A per-network DNS
+firewall zone, then checks them again about every minute (the firewall: when
+firewalld reports a change and at least every 10 minutes). A per-network DNS
 exception is shown as an exception, never as encrypted. Checks can fail, and a
 configured DNS policy does not prove that every app uses it. The tray counts a
 check as current only if it finished less than three 30-second polls ago.

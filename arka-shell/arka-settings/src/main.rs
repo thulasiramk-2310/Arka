@@ -4,6 +4,9 @@ use libadwaita as adw;
 use adw::prelude::*;
 use std::process::Command;
 
+mod battery;
+mod desktop;
+
 const APP_ID: &str = "org.arka.settings";
 
 fn main() {
@@ -57,17 +60,23 @@ fn build_ui(app: &adw::Application) {
     sidebar_list.set_selection_mode(gtk4::SelectionMode::Single);
     sidebar_list.add_css_class("navigation-sidebar");
 
-    let pages: &[(&str, &str)] = &[
+    // The Battery page is listed only when sysfs shows a laptop battery. Read from sysfs so the
+    // window opens at once even when UPower is not running.
+    let battery = battery::sysfs_has_battery(std::path::Path::new("/sys/class/power_supply"));
+    let mut pages: Vec<(&'static str, &'static str)> = Vec::new();
+    if battery { pages.push(("Battery", "battery-good-symbolic")); }
+    pages.extend([
         ("General",    "preferences-system-symbolic"),
         ("Appearance", "applications-graphics-symbolic"),
+        ("Desktop",    "view-grid-symbolic"),
         ("Privacy",    "security-high-symbolic"),
         ("Internet",   "network-wireless-symbolic"),
         ("Updates",    "system-software-update-symbolic"),
         ("Developer tools", "applications-development-symbolic"),
         ("Advanced",   "utilities-terminal-symbolic"),
-    ];
+    ]);
 
-    for (label, icon) in pages {
+    for (label, icon) in pages.iter() {
         let row = gtk4::ListBoxRow::new();
         let inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
         inner.set_margin_start(12);
@@ -93,8 +102,10 @@ fn build_ui(app: &adw::Application) {
 
     // Content stack
     let stack = gtk4::Stack::new();
+    if battery { stack.add_named(&page_battery(), Some("Battery")); }
     stack.add_named(&page_general(),         Some("General"));
     stack.add_named(&page_appearance(&window), Some("Appearance"));
+    stack.add_named(&page_desktop(),    Some("Desktop"));
     stack.add_named(&page_privacy(),    Some("Privacy"));
     stack.add_named(&page_internet(),   Some("Internet"));
     stack.add_named(&page_updates(),    Some("Updates"));
@@ -679,6 +690,64 @@ fn set_motion_reduced(on: bool) -> bool {
     run_ok("dbus-send", &["--session", "--type=method_call", "--dest=org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
 }
 
+fn page_desktop() -> gtk4::Widget {
+    let b = page_box("Desktop", "ArkaOS's own desktop programs and helpers. Each switch changes only the one thing it names.");
+
+    let programs = adw::PreferencesGroup::new();
+    programs.set_title("Programs");
+    for (i, a) in desktop::AUTOSTARTS.iter().enumerate() {
+        let row = adw::SwitchRow::new();
+        row.set_title(a.title);
+        row.set_subtitle(a.subtitle);
+        row.set_active(desktop::is_on(a));
+        row.connect_active_notify(move |row| {
+            let want = row.is_active();
+            if want == desktop::is_on(&desktop::AUTOSTARTS[i]) { return; }
+            let row = row.clone();
+            row.set_sensitive(false);
+            glib::spawn_future_local(async move {
+                let ok = gtk4::gio::spawn_blocking(move || desktop::set(&desktop::AUTOSTARTS[i], want)).await.unwrap_or(false);
+                // The switch shows what is now set, not what was asked.
+                row.set_active(desktop::is_on(&desktop::AUTOSTARTS[i]));
+                row.set_sensitive(true);
+                row.set_subtitle(if ok { desktop::AUTOSTARTS[i].subtitle } else { "Couldn't change this." });
+            });
+        });
+        programs.add(&row);
+    }
+    b.append(&programs);
+
+    let helpers_now = desktop::scripts_now();
+    if !helpers_now.is_empty() {
+        let helpers = adw::PreferencesGroup::new();
+        helpers.set_title("Window helpers");
+        for (script, on) in helpers_now {
+            let id = script.id;
+            let row = adw::SwitchRow::new();
+            row.set_title(script.title);
+            row.set_subtitle(script.subtitle);
+            row.set_active(on);
+            row.connect_active_notify(move |row| {
+                let s = desktop::SCRIPTS.iter().find(|s| s.id == id).expect("known script");
+                let want = row.is_active();
+                if want == desktop::script_state(s) { return; }
+                let row = row.clone();
+                row.set_sensitive(false);
+                glib::spawn_future_local(async move {
+                    let s = desktop::SCRIPTS.iter().find(|s| s.id == id).expect("known script");
+                    let ok = gtk4::gio::spawn_blocking(move || desktop::set_script(s, want)).await.unwrap_or(false);
+                    row.set_active(desktop::script_state(s));
+                    row.set_sensitive(true);
+                    row.set_subtitle(if ok { s.subtitle } else { "Couldn't change this." });
+                });
+            });
+            helpers.add(&row);
+        }
+        b.append(&helpers);
+    }
+    b.upcast()
+}
+
 fn page_privacy() -> gtk4::Widget {
     let b = page_box("Privacy", "What ArkaOS has set up, and what your apps may use.");
     let group = adw::PreferencesGroup::new();
@@ -696,6 +765,90 @@ fn page_privacy() -> gtk4::Widget {
     }
     b.append(&group);
     b.upcast()
+}
+
+fn page_battery() -> gtk4::Widget {
+    let b = page_box("Battery", "Charging, as your laptop reports it.");
+    let group = adw::PreferencesGroup::new();
+    let row = adw::SwitchRow::new();
+    row.set_title(battery::TITLE);
+    row.set_visible(false);
+    group.add(&row);
+    let note_row = adw::ActionRow::new();
+    note_row.set_visible(false);
+    group.add(&note_row);
+    b.append(&group);
+
+    // The batteries that can limit charging, as of the last read.
+    let targets: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+    // True while the code, not the user, moves the switch (or a call is in flight).
+    let busy = std::rc::Rc::new(std::cell::Cell::new(false));
+
+    // One UPower read decides everything: the switch, or the plain note. The switch never shows a
+    // state that was not read back, and UPower is only asked here, off the main thread.
+    let refresh: std::rc::Rc<dyn Fn(Option<String>)> = {
+        let (row, note_row, targets, busy) = (row.clone(), note_row.clone(), targets.clone(), busy.clone());
+        std::rc::Rc::new(move |note: Option<String>| {
+            let (row, note_row, targets, busy) = (row.clone(), note_row.clone(), targets.clone(), busy.clone());
+            glib::spawn_future_local(async move {
+                let found = gtk4::gio::spawn_blocking(|| {
+                    battery::find_batteries().into_iter()
+                        .filter_map(|p| battery::read(&p).map(|l| (p, l)))
+                        .collect::<Vec<_>>()
+                }).await.unwrap_or_default();
+                busy.set(true);
+                if found.is_empty() {
+                    note_row.set_visible(false);
+                    row.set_visible(true);
+                    row.set_sensitive(false);
+                    row.set_subtitle(battery::UNREADABLE_TEXT);
+                } else {
+                    let limits: Vec<_> = found.iter().map(|(_, l)| *l).collect();
+                    *targets.borrow_mut() = found.iter().filter(|(_, l)| l.supported).map(|(p, _)| p.clone()).collect();
+                    match battery::view_many(&limits) {
+                        battery::View::Switch { active, subtitle } => {
+                            note_row.set_visible(false);
+                            row.set_visible(true);
+                            row.set_sensitive(true);
+                            row.set_active(active);
+                            row.set_subtitle(&note.unwrap_or(subtitle));
+                        }
+                        battery::View::Unsupported => {
+                            row.set_visible(false);
+                            note_row.set_title(battery::UNSUPPORTED_TEXT);
+                            note_row.set_visible(true);
+                        }
+                    }
+                }
+                busy.set(false);
+            });
+        })
+    };
+
+    {
+        let (refresh, targets, busy) = (refresh.clone(), targets.clone(), busy.clone());
+        row.connect_active_notify(move |row| {
+            if busy.get() { return; }
+            let want = row.is_active();
+            busy.set(true);   // until the answer is read back
+            row.set_sensitive(false);
+            let (refresh, paths) = (refresh.clone(), targets.borrow().clone());
+            glib::spawn_future_local(async move {
+                let res = gtk4::gio::spawn_blocking(move || battery::set_all(&paths, want)).await
+                    .unwrap_or_else(|_| Err(battery::DENIED_TEXT.to_string()));
+                // Read again either way: on error the switch flips back to what UPower reports.
+                refresh(res.err());
+            });
+        });
+    }
+
+    // Read when the page is shown, so a change made elsewhere is not stale.
+    let out = b.upcast::<gtk4::Widget>();
+    {
+        let (refresh, busy) = (refresh.clone(), busy.clone());
+        out.connect_map(move |_| { if !busy.get() { refresh(None); } });
+    }
+    out
 }
 
 fn page_internet() -> gtk4::Widget {
