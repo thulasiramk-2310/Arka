@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.arka.Priority
+Exec=/bin/false
+SystemdService=arka-priority.service

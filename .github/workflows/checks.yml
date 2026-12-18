@@ -43,6 +43,7 @@ on:
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
       - "scripts/test-unstick.py"
+      - "scripts/test-focus.py"
       - "kwin-scripts/**"
       - "flathub/**"
       - "systemd/arka-flathub.service"
@@ -92,6 +93,7 @@ on:
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
       - "scripts/test-unstick.py"
+      - "scripts/test-focus.py"
       - "kwin-scripts/**"
       - "flathub/**"
       - "systemd/arka-flathub.service"
@@ -125,6 +127,8 @@ jobs:
         run: sh -n arka-arm-boot-counter && python3 scripts/test-arm-boot-counter.py
       - name: Test that a stuck browser is freed and nothing else is touched
         run: python3 -I scripts/test-unstick.py
+      - name: Test the focus KWin script against a pretend KWin
+        run: python3 -I scripts/test-focus.py
       - name: Test the Flathub first-login setup with a fake flatpak
         run: sh -n flathub/arka-flathub-setup && python3 scripts/test-flathub-setup.py
       - name: Test the greenboot service check with fake systemctl and sleep

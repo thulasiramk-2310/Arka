@@ -1,0 +1,15 @@
+[Unit]
+Description=Give the app in front a larger share when apps compete
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/arka-priority
+Slice=session.slice
+Restart=on-failure
+RestartSec=2
+MemoryMax=64M
+
+[Install]
+WantedBy=graphical-session.target
