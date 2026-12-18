@@ -194,6 +194,8 @@ COPY flathub/flathub.flatpakrepo /usr/share/arkaos/flathub.flatpakrepo
 COPY flathub/flathub.sha256 /usr/share/arkaos/flathub.sha256
 COPY flathub/arka-flathub-setup /usr/libexec/arka-flathub-setup
 COPY systemd/arka-flathub.service /usr/lib/systemd/user/arka-flathub.service
+# Meeting mode: an agent that Settings starts and stops (systemd/arka-meeting.service).
+COPY systemd/arka-meeting.service /usr/lib/systemd/user/arka-meeting.service
 
 FROM scratch AS bins
 COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/arkad /usr/bin/arkad
@@ -214,6 +216,7 @@ COPY --from=shell-builder /build/target/release/arka-oobe /usr/bin/arka-oobe
 COPY --from=builder /arka-install/target/x86_64-unknown-linux-musl/release/arka-install /usr/libexec/arka-install
 COPY --from=shell-builder /build/target/release/arka-install-ui /usr/bin/arka-install-ui
 COPY --from=shell-builder /build/target/release/arka-privacy-dots /usr/bin/arka-privacy-dots
+COPY --from=shell-builder /build/target/release/arka-meeting /usr/bin/arka-meeting
 COPY --from=wheel-builder /build/out/arka-wheel /usr/bin/arka-wheel
 COPY --from=wheel-builder /build-edit/out/arka-edit /usr/bin/arka-edit
 COPY --from=wheel-builder /build-paste/arka-paste /usr/libexec/arka-paste
@@ -840,7 +843,7 @@ RUN chmod 755 /usr/bin/arkad /usr/bin/arka-pulsed /usr/bin/arka-oobe \
       /usr/bin/arka-dashboard /usr/bin/arka-wifi /usr/bin/arka-update \
       /usr/bin/arka-hotkeys /usr/bin/arka-capsule /usr/bin/arka-perms \
       /usr/bin/arka-settings-gtk /usr/bin/arka-welcome /usr/bin/arka-sound \
-      /usr/bin/arka-bluetooth /usr/bin/arka-privacy-tray /usr/bin/arka-privacy-dots \
+      /usr/bin/arka-bluetooth /usr/bin/arka-privacy-tray /usr/bin/arka-privacy-dots /usr/bin/arka-meeting \
       /usr/libexec/arka-install /usr/bin/arka-install-ui
 
 # Keep updates small: leave out the package manager's logs, which differ on every build, and give the

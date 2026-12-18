@@ -30,6 +30,9 @@ on:
       - "scripts/measure-baseline.sh"
       - "scripts/test-measure-baseline.py"
       - "scripts/test-update-gate.py"
+      - "scripts/test-meeting-agent.sh"
+      - "systemd/arka-meeting.service"
+      - "arka-shell/arka-meeting/**"
       - "sddm-theme-arkaos/**"
       - "scripts/test-login-sun.mjs"
       - "networkmanager/**"
@@ -76,6 +79,9 @@ on:
       - "scripts/measure-baseline.sh"
       - "scripts/test-measure-baseline.py"
       - "scripts/test-update-gate.py"
+      - "scripts/test-meeting-agent.sh"
+      - "systemd/arka-meeting.service"
+      - "arka-shell/arka-meeting/**"
       - "sddm-theme-arkaos/**"
       - "scripts/test-login-sun.mjs"
       - "networkmanager/**"
@@ -167,6 +173,11 @@ jobs:
         run: dnf install -y -q gtk4-devel gtk4-layer-shell-devel libadwaita-devel rust cargo gcc pkgconf-pkg-config
       - name: Test every desktop crate including first-run setup
         run: cargo test --locked --manifest-path arka-shell/Cargo.toml --workspace
+      - name: Test the meeting mode agent on a private session bus with fake servers
+        run: |
+          dnf install -y -q dbus-daemon systemd procps-ng
+          cargo build --locked --manifest-path arka-shell/Cargo.toml -p arka-meeting --bins --examples
+          sh scripts/test-meeting-agent.sh arka-shell/target
       - name: Test desktop backends without a display or host services
         run: |
           rustc --edition=2021 --test arka-shell/arka-perms/src/permissions.rs -o /tmp/perms-tests
