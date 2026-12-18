@@ -103,6 +103,15 @@ COPY systemd/plocate-updatedb.service.d/10-arkaos-ac-power.conf /usr/lib/systemd
 # the last successful download is over 3 days old (arka-update-gate).
 COPY arka-update-gate /usr/libexec/arka-update-gate
 COPY systemd/bootc-fetch-apply-updates.service.d/20-arkaos-update-gate.conf /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/20-arkaos-update-gate.conf
+# Meeting mode: update and upkeep jobs that have not started wait while it is on (arka-meeting-wait).
+# Left out on purpose: arka-bootc-status, systemd-tmpfiles-clean, grub-boot-success, greenboot, unbound-anchor.
+COPY arka-meeting-wait /usr/libexec/arka-meeting-wait
+COPY systemd/meeting-gate/50-arkaos-meeting.conf /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/50-arkaos-meeting.conf
+COPY systemd/meeting-gate/50-arkaos-meeting.conf /usr/lib/systemd/system/fstrim.service.d/50-arkaos-meeting.conf
+COPY systemd/meeting-gate/50-arkaos-meeting.conf /usr/lib/systemd/system/logrotate.service.d/50-arkaos-meeting.conf
+COPY systemd/meeting-gate/50-arkaos-meeting.conf /usr/lib/systemd/system/plocate-updatedb.service.d/50-arkaos-meeting.conf
+COPY systemd/meeting-gate/50-arkaos-meeting.conf /usr/lib/systemd/system/raid-check.service.d/50-arkaos-meeting.conf
+COPY systemd/meeting-gate/50-arkaos-meeting.conf /usr/lib/systemd/system/rpm-ostree-countme.service.d/50-arkaos-meeting.conf
 COPY arka-arm-boot-counter /usr/libexec/arka-arm-boot-counter
 COPY arka-stale-trigger-check /usr/libexec/arka-stale-trigger-check
 COPY autostart/arka-privacy-dots.desktop /etc/xdg/autostart/arka-privacy-dots.desktop
@@ -782,7 +791,7 @@ COPY lockscreen/arka-lockscreen-patch.py /tmp/arka-lockscreen-patch.py
 RUN python3 /tmp/arka-lockscreen-patch.py && rm /tmp/arka-lockscreen-patch.py
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=arkaos/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=arkaos' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-wallpaper /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/lib/greenboot/check/required.d/40-arkaos-services.sh /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/libexec/arka-network-settings /usr/libexec/arka-update-gate /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
+    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-wallpaper /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/lib/greenboot/check/required.d/40-arkaos-services.sh /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/libexec/arka-network-settings /usr/libexec/arka-update-gate /usr/libexec/arka-meeting-wait /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/bin/bootc upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-arkaos-no-auto-reboot.conf && \

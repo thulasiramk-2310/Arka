@@ -31,6 +31,9 @@ on:
       - "scripts/test-measure-baseline.py"
       - "scripts/test-update-gate.py"
       - "scripts/test-meeting-agent.sh"
+      - "arka-meeting-wait"
+      - "scripts/test-meeting-wait.py"
+      - "systemd/meeting-gate/**"
       - "systemd/arka-meeting.service"
       - "arka-shell/arka-meeting/**"
       - "sddm-theme-arkaos/**"
@@ -80,6 +83,9 @@ on:
       - "scripts/test-measure-baseline.py"
       - "scripts/test-update-gate.py"
       - "scripts/test-meeting-agent.sh"
+      - "arka-meeting-wait"
+      - "scripts/test-meeting-wait.py"
+      - "systemd/meeting-gate/**"
       - "systemd/arka-meeting.service"
       - "arka-shell/arka-meeting/**"
       - "sddm-theme-arkaos/**"
@@ -135,6 +141,8 @@ jobs:
         run: bash -n arka-wallpaper && python3 -I scripts/test-arka-wallpaper.py
       - name: Test the update gate (battery, metered network, 3-day rule) against fakes
         run: shellcheck arka-update-gate && sh -n arka-update-gate && python3 -I scripts/test-update-gate.py
+      - name: Test that update and upkeep jobs wait for meeting mode, against fakes
+        run: shellcheck arka-meeting-wait && sh -n arka-meeting-wait && python3 -I scripts/test-meeting-wait.py
       - name: Test the measurement script's window report against fake /proc and /sys trees
         run: shellcheck scripts/measure-baseline.sh && python3 -I scripts/test-measure-baseline.py
       - name: Test the change that makes the clipboard history paste

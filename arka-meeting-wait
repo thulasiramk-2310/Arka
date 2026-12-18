@@ -1,0 +1,75 @@
+#!/bin/sh
+# arka-meeting-wait: hold a job back while meeting mode is on.
+#
+#   arka-meeting-wait           system job: wait while the person at the screen
+#                                (an active, local session on seat0) has meeting mode on
+#   arka-meeting-wait --user    user job: wait while this user's meeting mode is on
+#
+# Used as ExecStartPre= of update, upkeep and backup jobs, so a job that has not
+# started yet waits and one that is already running is left alone. Nothing is
+# changed on the system, so there is nothing to undo: when meeting mode ends, the
+# next check lets the job through. Every error means "go ahead": a broken check must
+# never keep a job from running. Waits for as long as meeting mode is on (it ends at
+# logout or reboot); the 3-hour reminder is how a forgotten one gets noticed.
+set -u
+LOGINCTL=${ARKA_LOGINCTL:-loginctl}
+SYSTEMCTL=${ARKA_SYSTEMCTL:-systemctl}
+SLEEP=${ARKA_SLEEP:-sleep}
+INTERVAL=${ARKA_INTERVAL:-30}
+LIMIT=${ARKA_LIMIT:-0}           # checks before giving up; 0 = no limit (tests set it)
+UNIT=arka-meeting.service
+
+# 0 if meeting mode is on for the person at the screen.
+system_on() {
+    ids=$($LOGINCTL list-sessions --no-legend 2>/dev/null | while read -r id _; do echo "$id"; done)
+    for id in $ids; do
+        info=$($LOGINCTL show-session "$id" -p Active -p Remote -p Seat -p Class -p Name 2>/dev/null) || continue
+        active=; remote=; seat=; class=; name=
+        for line in $info; do
+            case $line in
+                Active=*) active=${line#Active=} ;;
+                Remote=*) remote=${line#Remote=} ;;
+                Seat=*) seat=${line#Seat=} ;;
+                Class=*) class=${line#Class=} ;;
+                Name=*) name=${line#Name=} ;;
+            esac
+        done
+        if [ "$active" != yes ] || [ "$remote" != no ] || [ "$seat" != seat0 ] || [ "$class" != user ]; then continue; fi
+        [ -n "$name" ] || continue
+        if $SYSTEMCTL --user --machine="$name@.host" is-active --quiet "$UNIT" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+user_on() {
+    $SYSTEMCTL --user is-active --quiet "$UNIT" 2>/dev/null
+}
+
+mode=system
+case ${1:-} in
+    --user) mode=user ;;
+    "") ;;
+    *) echo "usage: arka-meeting-wait [--user]" >&2; exit 0 ;;
+esac
+
+is_on() {
+    if [ "$mode" = user ]; then user_on; else system_on; fi
+}
+
+n=0
+announced=
+while is_on; do
+    if [ -z "$announced" ]; then
+        echo "arka-meeting-wait: meeting mode is on; waiting until it is off"
+        announced=1
+    fi
+    n=$((n + 1))
+    if [ "$LIMIT" -gt 0 ] && [ "$n" -ge "$LIMIT" ]; then
+        echo "arka-meeting-wait: gave up waiting (test limit)"
+        exit 0
+    fi
+    $SLEEP "$INTERVAL"
+done
+exit 0
