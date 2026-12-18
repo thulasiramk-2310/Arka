@@ -7,6 +7,7 @@ use std::process::Command;
 mod battery;
 mod battery_saver;
 mod desktop;
+mod devices;
 mod meeting;
 
 const APP_ID: &str = "org.arka.settings";
@@ -73,6 +74,7 @@ fn build_ui(app: &adw::Application) {
         ("Desktop",    "view-grid-symbolic"),
         ("Privacy",    "security-high-symbolic"),
         ("Internet",   "network-wireless-symbolic"),
+        ("Devices",    "input-touchpad-symbolic"),
         ("Updates",    "system-software-update-symbolic"),
         ("Meeting mode", "audio-headset-symbolic"),
         ("Developer tools", "applications-development-symbolic"),
@@ -111,6 +113,7 @@ fn build_ui(app: &adw::Application) {
     stack.add_named(&page_desktop(),    Some("Desktop"));
     stack.add_named(&page_privacy(),    Some("Privacy"));
     stack.add_named(&page_internet(),   Some("Internet"));
+    stack.add_named(&page_devices(),    Some("Devices"));
     stack.add_named(&page_updates(),    Some("Updates"));
     stack.add_named(&meeting::page(),   Some("Meeting mode"));
     stack.add_named(&page_developer(),  Some("Developer tools"));
@@ -941,6 +944,57 @@ fn saver_group() -> adw::PreferencesGroup {
         });
     }
     group
+}
+
+fn page_devices() -> gtk4::Widget {
+    let b = page_box("Devices", "Screens, keyboards and printers. Each row opens Plasma's own settings.");
+
+    let group = adw::PreferencesGroup::new();
+    let dirs = devices::plugin_dirs(std::env::var("QT_PLUGIN_PATH").ok().as_deref());
+    let rows = devices::available(devices::DEVICES, |m| devices::module_installed(m, &dirs));
+    if rows.is_empty() {
+        let row = adw::ActionRow::new();
+        row.set_title("No device settings found");
+        row.set_subtitle("Plasma's settings for screens, keyboards and printers are not installed.");
+        group.add(&row);
+    }
+    for d in rows {
+        let row = adw::ActionRow::new();
+        row.set_title(d.title);
+        row.set_subtitle(d.subtitle);
+        row.add_prefix(&gtk4::Image::from_icon_name(d.icon));
+        row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+        row.set_activatable(true);
+        let module = d.module;
+        row.connect_activated(move |_| { let _ = Command::new("systemsettings").arg(module).spawn(); });
+        group.add(&row);
+    }
+
+    b.append(&group);
+
+    // Touchpad gestures: only where a touchpad exists. The KWin plugin reads kwinrc.
+    let pads = devices::touchpad_state(&std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default());
+    if pads != devices::TouchpadState::None {
+        let g = adw::PreferencesGroup::new();
+        if pads == devices::TouchpadState::TwoFingersOnly {
+            let row = adw::ActionRow::new();
+            row.set_title(devices::GESTURES_TITLE);
+            row.set_subtitle(devices::GESTURES_TWO_FINGERS);
+            g.add(&row);
+        } else {
+            let row = adw::SwitchRow::new();
+            row.set_title(devices::GESTURES_TITLE);
+            row.set_subtitle(devices::GESTURES_SUBTITLE);
+            let kwinrc = glib::home_dir().join(".config/kwinrc");
+            row.set_active(devices::gestures_enabled(&std::fs::read_to_string(&kwinrc).unwrap_or_default()));
+            row.connect_active_notify(|row| {
+                let _ = Command::new("kwriteconfig6").args(devices::gestures_write_args(row.is_active())).status();
+            });
+            g.add(&row);
+        }
+        b.append(&g);
+    }
+    b.upcast()
 }
 
 fn page_internet() -> gtk4::Widget {
