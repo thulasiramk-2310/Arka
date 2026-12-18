@@ -113,6 +113,10 @@ COPY crystal-dock/arka-dock-start /usr/libexec/arka-dock-start
 COPY kwin-scripts/arka-showdesktop /usr/share/kwin/scripts/arka-showdesktop
 COPY kwin-scripts/arka-showdesktop-keys /usr/libexec/arka-showdesktop-keys
 COPY autostart/arka-showdesktop-keys.desktop /etc/xdg/autostart/arka-showdesktop-keys.desktop
+# The app in front gets a larger share of the processor and disk when apps compete: arka-priority marks its
+# cgroup and uresourced does the weighting.
+COPY systemd/arka-priority.service /usr/lib/systemd/user/arka-priority.service
+COPY systemd/dbus-1-org.arka.Priority.service /usr/share/dbus-1/services/org.arka.Priority.service
 # A browser whose graphics process is stuck freezes with all its tabs, and KDE only offers to end the whole
 # browser. Restart just the graphics process instead.
 COPY kwin-scripts/arka-unstick-helper /usr/libexec/arka-unstick
@@ -214,6 +218,7 @@ COPY --from=shell-builder /build/target/release/arka-oobe /usr/bin/arka-oobe
 COPY --from=builder /arka-install/target/x86_64-unknown-linux-musl/release/arka-install /usr/libexec/arka-install
 COPY --from=shell-builder /build/target/release/arka-install-ui /usr/bin/arka-install-ui
 COPY --from=shell-builder /build/target/release/arka-privacy-dots /usr/bin/arka-privacy-dots
+COPY --from=shell-builder /build/target/release/arka-priority /usr/bin/arka-priority
 COPY --from=wheel-builder /build/out/arka-wheel /usr/bin/arka-wheel
 COPY --from=wheel-builder /build-edit/out/arka-edit /usr/bin/arka-edit
 COPY --from=wheel-builder /build-paste/arka-paste /usr/libexec/arka-paste
@@ -258,7 +263,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     @kde-desktop-environment sddm \
     pipewire wireplumber pipewire-pulseaudio xorg-x11-server-Xwayland \
     libadwaita flatpak python3-gobject-base toolbox xdg-user-dirs brightnessctl \
-    bluez bluez-tools zram-generator-defaults
+    bluez bluez-tools zram-generator-defaults uresourced
 
 # Enable SDDM (started once firstboot flips the default to graphical.target).
 # Default to the Plasma Wayland session.
@@ -629,7 +634,7 @@ RUN printf '[General]\nPrepend=%s\nIgnoreDefaults=true\n' \
 COPY panels/arka-panels /usr/libexec/arka-panels
 COPY panels/arka-panels.service /usr/lib/systemd/user/arka-panels.service
 COPY panels/kwin /usr/share/kwin/scripts/arka-panels
-RUN chmod 755 /usr/libexec/arka-panels && systemctl --global enable arka-panels.service
+RUN chmod 755 /usr/libexec/arka-panels && systemctl --global enable arka-panels.service arka-priority.service
 
 # KDE Connect is off by default: while it runs, it makes the computer visible
 # to phones and computers on the same network. Opening the KDE Connect app
@@ -840,7 +845,7 @@ RUN chmod 755 /usr/bin/arkad /usr/bin/arka-pulsed /usr/bin/arka-oobe \
       /usr/bin/arka-dashboard /usr/bin/arka-wifi /usr/bin/arka-update \
       /usr/bin/arka-hotkeys /usr/bin/arka-capsule /usr/bin/arka-perms \
       /usr/bin/arka-settings-gtk /usr/bin/arka-welcome /usr/bin/arka-sound \
-      /usr/bin/arka-bluetooth /usr/bin/arka-privacy-tray /usr/bin/arka-privacy-dots \
+      /usr/bin/arka-bluetooth /usr/bin/arka-privacy-tray /usr/bin/arka-privacy-dots /usr/bin/arka-priority \
       /usr/libexec/arka-install /usr/bin/arka-install-ui
 
 # Keep updates small: leave out the package manager's logs, which differ on every build, and give the

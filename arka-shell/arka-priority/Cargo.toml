@@ -1,0 +1,19 @@
+[package]
+name = "arka-priority"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "arka-priority"
+path = "src/main.rs"
+
+# Marks the app in front so uresourced gives it a larger share of processor and disk.
+[dependencies]
+zbus = { version = "5", features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "macros", "signal", "time", "sync"] }
+libc = "0.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

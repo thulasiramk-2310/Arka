@@ -101,6 +101,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "arka-priority"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "arka-privacy-dots"
 version = "0.1.0"
 dependencies = [
