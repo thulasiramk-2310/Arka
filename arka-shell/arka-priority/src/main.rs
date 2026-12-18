@@ -23,12 +23,23 @@
 //!
 //! Only the unit directly under `app.slice` whose name starts with `app-` and ends in `.scope` or `.service`
 //! is touched; desktop pieces (Plasma, xdg portals, KWin, the ArkaOS shell) are never marked.
+//!
+//! The same service also runs the battery saver, see `battery.rs`.
 
 use std::ffi::CString;
+mod battery;
+
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use battery::{Applier, Backend, Saver};
+use futures_util::stream::{self, select_all, Stream, StreamExt};
 use tokio::sync::mpsc;
+use zbus::zvariant::Value;
 use zbus::{interface, Connection};
 
 const BUS_NAME: &str = "org.arka.Priority";
@@ -36,6 +47,7 @@ const OBJ_PATH: &str = "/org/arka/Priority";
 const ATTR: &str = "user.xdg.inactive-since";
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const DEBOUNCE: Duration = Duration::from_millis(300);
+const RESCAN: Duration = Duration::from_secs(30);
 
 /// Unit names (after `app-`, with `\x2d` unescaped) that are part of the desktop and are never marked.
 const DENY_PREFIXES: &[&str] = &[
@@ -45,7 +57,7 @@ const DENY_PREFIXES: &[&str] = &[
 ];
 
 /// What a pid is, as far as this service cares.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// The cgroup directory (below the cgroup root) of an app unit that may be marked.
     App(String),
@@ -63,6 +75,12 @@ fn denied(unit: &str) -> bool {
     DENY_PREFIXES.iter().any(|p| bare.starts_with(p))
 }
 
+/// True for the name of a unit that may be marked or limited: `app-*.scope` or `app-*.service`, not a
+/// desktop piece.
+pub fn eligible(unit: &str) -> bool {
+    unit.starts_with("app-") && (unit.ends_with(".scope") || unit.ends_with(".service")) && !denied(unit)
+}
+
 /// Reads the cgroup v2 line of `/proc/<pid>/cgroup` (`0::/user.slice/.../app.slice/app-x.scope/main.scope`).
 pub fn classify(proc_cgroup: &str) -> Target {
     let Some(path) = proc_cgroup.lines().find_map(|l| l.strip_prefix("0::")) else {
@@ -75,8 +93,7 @@ pub fn classify(proc_cgroup: &str) -> Target {
         return Target::Skip;
     }
     let Some(unit) = parts.get(i + 1) else { return Target::Skip };
-    let is_unit = unit.starts_with("app-") && (unit.ends_with(".scope") || unit.ends_with(".service"));
-    if !is_unit || denied(unit) {
+    if !eligible(unit) {
         return Target::Skip;
     }
     Target::App(parts[..=i + 1].join("/"))
@@ -215,39 +232,375 @@ pub async fn debounce<T>(rx: &mut mpsc::UnboundedReceiver<T>, window: Duration) 
 }
 
 struct Priority {
-    tx: mpsc::UnboundedSender<i32>,
+    pid_tx: mpsc::UnboundedSender<i32>,
+    manual_tx: mpsc::UnboundedSender<bool>,
+    manual: Arc<AtomicBool>,
+    active: Arc<AtomicBool>,
+    can_manual: Arc<AtomicBool>,
 }
 
 #[interface(name = "org.arka.Priority")]
 impl Priority {
     /// The process id of the window now in front. KWin sends a plain integer, so the argument is `i`.
     async fn focused(&self, pid: i32) {
-        let _ = self.tx.send(pid);
+        let _ = self.pid_tx.send(pid);
+    }
+
+    /// The battery saver switch (the manual flag). It can only be turned on while the laptop runs on battery,
+    /// and plugging in clears it. The saver can also be on by itself on low battery; `Active` tells whether
+    /// it is on right now.
+    #[zbus(property)]
+    async fn battery_saver(&self) -> bool {
+        self.manual.load(Ordering::Relaxed)
+    }
+
+    #[zbus(property)]
+    async fn set_battery_saver(&mut self, on: bool) -> zbus::fdo::Result<()> {
+        if on && !self.can_manual.load(Ordering::Relaxed) {
+            return Err(zbus::fdo::Error::Failed("only on battery".into()));
+        }
+        self.manual.store(on, Ordering::Relaxed);
+        let _ = self.manual_tx.send(on);
+        Ok(())
+    }
+
+    #[zbus(property)]
+    async fn active(&self) -> bool {
+        self.active.load(Ordering::Relaxed)
+    }
+}
+
+const PROFILES: [(&str, &str); 2] = [
+    ("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles"),
+    ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles"),
+];
+const SYSTEMD: &str = "org.freedesktop.systemd1";
+
+/// The real systemd (user manager, session bus), power profiles (system bus) and notifications.
+struct Real {
+    session: Connection,
+    system: Option<Connection>,
+    profile: Mutex<Option<usize>>,
+}
+
+impl Backend for Real {
+    async fn set_quota(&self, unit: &str, quota: u64) -> Result<(), String> {
+        let props = vec![("CPUQuotaPerSecUSec", Value::from(quota))];
+        self.session
+            .call_method(
+                Some(SYSTEMD),
+                "/org/freedesktop/systemd1",
+                Some("org.freedesktop.systemd1.Manager"),
+                "SetUnitProperties",
+                &(unit, true, props),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    async fn hold(&self) -> Result<u32, String> {
+        let sys = self.system.as_ref().ok_or("no system bus")?;
+        let mut last = String::from("no power profile service");
+        for (i, (dest, path)) in PROFILES.iter().enumerate() {
+            match sys
+                .call_method(Some(*dest), *path, Some(*dest), "HoldProfile", &("power-saver", "Battery saver", BUS_NAME))
+                .await
+            {
+                Ok(m) => {
+                    *self.profile.lock().unwrap() = Some(i);
+                    return m.body().deserialize::<u32>().map_err(|e| e.to_string());
+                }
+                Err(e) => last = e.to_string(),
+            }
+        }
+        Err(last)
+    }
+
+    async fn release(&self, cookie: u32) -> Result<(), String> {
+        let sys = self.system.as_ref().ok_or("no system bus")?;
+        let i = (*self.profile.lock().unwrap()).ok_or("nothing held")?;
+        let (dest, path) = PROFILES[i];
+        sys.call_method(Some(dest), path, Some(dest), "ReleaseProfile", &(cookie,))
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    async fn notify(&self, summary: &str, body: &str) -> Result<(), String> {
+        let hints: HashMap<&str, Value> = HashMap::new();
+        self.session
+            .call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "Notify",
+                &("ArkaOS", 0u32, "", summary, body, Vec::<&str>::new(), hints, -1i32),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// The app units now in `app.slice`.
+fn list_units(app_slice: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(app_slice) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| eligible(n))
+        .collect()
+}
+
+async fn read_power(sys: &Connection) -> Option<(bool, f64)> {
+    let up = zbus::Proxy::new(sys, "org.freedesktop.UPower", "/org/freedesktop/UPower", "org.freedesktop.UPower")
+        .await
+        .ok()?;
+    let dev = zbus::Proxy::new(
+        sys,
+        "org.freedesktop.UPower",
+        "/org/freedesktop/UPower/devices/DisplayDevice",
+        "org.freedesktop.UPower.Device",
+    )
+    .await
+    .ok()?;
+    let on_battery: bool = up.get_property("OnBattery").await.ok()?;
+    let percent: f64 = dev.get_property("Percentage").await.unwrap_or(100.0);
+    Some((on_battery, percent))
+}
+
+type Ticks<'a> = Pin<Box<dyn Stream<Item = ()> + 'a>>;
+
+/// Everything the main loop works on.
+struct Daemon {
+    backend: Real,
+    saver: Saver,
+    applier: Applier,
+    app_slice: PathBuf,
+    manual_path: PathBuf,
+    capped_path: PathBuf,
+    iface: zbus::object_server::InterfaceRef<Priority>,
+    dbus: zbus::fdo::DBusProxy<'static>,
+    manual: Arc<AtomicBool>,
+    active: Arc<AtomicBool>,
+    can_manual: Arc<AtomicBool>,
+    last_manual: bool,
+    last_active: bool,
+    recorded: std::collections::BTreeSet<String>,
+}
+
+impl Daemon {
+    fn record_capped(&mut self) {
+        if &self.recorded != self.saver.capped() {
+            self.recorded = self.saver.capped().clone();
+            if let Err(e) = battery::save_capped(&self.capped_path, &self.recorded) {
+                tracing::warn!("could not record the limited apps: {e}");
+            }
+        }
+    }
+
+    async fn refresh(&mut self) {
+        let meeting = match "org.arka.Meeting1".try_into() {
+            Ok(name) => self.dbus.name_has_owner(name).await.unwrap_or(false),
+            Err(_) => false,
+        };
+        self.saver.set_meeting(meeting);
+        self.saver.set_units(list_units(&self.app_slice));
+        let actions = self.saver.step();
+        self.record_capped();
+        self.applier.apply(&self.backend, &mut self.saver, actions).await;
+        self.record_capped();
+        self.sync_flags().await;
+    }
+
+    /// Keeps the two properties and the manual file in line with the saver, and announces changes.
+    async fn sync_flags(&mut self) {
+        let on = self.saver.is_on();
+        self.active.store(on, Ordering::Relaxed);
+        if on != self.last_active {
+            self.last_active = on;
+            let iface = self.iface.get().await;
+            let _ = iface.active_changed(self.iface.signal_emitter()).await;
+        }
+        let manual = self.saver.manual();
+        let before = self.manual.swap(manual, Ordering::Relaxed);
+        if manual {
+            let _ = battery::save_manual(&self.manual_path, true);
+        } else {
+            let _ = battery::save_manual(&self.manual_path, false);
+        }
+        if manual != self.last_manual || before != manual {
+            self.last_manual = manual;
+            let iface = self.iface.get().await;
+            let _ = iface.battery_saver_changed(self.iface.signal_emitter()).await;
+        }
+        self.can_manual.store(self.saver.manual_allowed(), Ordering::Relaxed);
     }
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (pid_tx, mut pid_rx) = mpsc::unbounded_channel();
+    let (manual_tx, mut manual_rx) = mpsc::unbounded_channel();
+    let manual_path = battery::manual_path();
+    let manual = Arc::new(AtomicBool::new(battery::load_manual(&manual_path)));
+    let active = Arc::new(AtomicBool::new(false));
+    let can_manual = Arc::new(AtomicBool::new(true));
+
     let conn: Connection = Connection::session().await?;
-    conn.object_server().at(OBJ_PATH, Priority { tx }).await?;
+    conn.object_server()
+        .at(
+            OBJ_PATH,
+            Priority {
+                pid_tx,
+                manual_tx,
+                manual: manual.clone(),
+                active: active.clone(),
+                can_manual: can_manual.clone(),
+            },
+        )
+        .await?;
     conn.request_name(BUS_NAME).await?;
     tracing::info!("ready");
 
-    clear_stale(&own_app_slice(), monotonic_micros());
+    // The 300 ms wait lives in its own task: a select! arm that is dropped half way would lose the pid.
+    let (front_tx, mut front_rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(pid) = debounce(&mut pid_rx, DEBOUNCE).await {
+            if front_tx.send(pid).is_err() {
+                break;
+            }
+        }
+    });
+
+    let system = Connection::system().await.map_err(|e| tracing::warn!("no system bus: {e}")).ok();
+    let backend = Real { session: conn.clone(), system: system.clone(), profile: Mutex::new(None) };
+
+    // Watch the battery. Without UPower (a desktop) only the manual switch can turn the saver on.
+    let mut ticks: Vec<Ticks> = Vec::new();
+    let mut released: Option<zbus::MessageStream> = None;
+    let up_proxy;
+    let dev_proxy;
+    if let Some(sys) = &system {
+        up_proxy = zbus::Proxy::new(sys, "org.freedesktop.UPower", "/org/freedesktop/UPower", "org.freedesktop.UPower").await?;
+        dev_proxy = zbus::Proxy::new(
+            sys,
+            "org.freedesktop.UPower",
+            "/org/freedesktop/UPower/devices/DisplayDevice",
+            "org.freedesktop.UPower.Device",
+        )
+        .await?;
+        ticks.push(Box::pin(up_proxy.receive_property_changed::<bool>("OnBattery").await.map(|_| ())));
+        ticks.push(Box::pin(dev_proxy.receive_property_changed::<f64>("Percentage").await.map(|_| ())));
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .member("ProfileReleased")?
+            .build();
+        released = zbus::MessageStream::for_match_rule(rule, sys, None).await.ok();
+    }
+    let mut power: Ticks = if ticks.is_empty() { Box::pin(stream::pending()) } else { Box::pin(select_all(ticks)) };
+
+    let dbus = zbus::fdo::DBusProxy::new(&conn).await?;
+    let mut meeting_changes = dbus.receive_name_owner_changed_with_args(&[(0, "org.arka.Meeting1")]).await?;
+
+    let app_slice = own_app_slice();
+    let capped_path = battery::capped_path();
+    // A crash can leave limits behind: lift exactly the ones recorded, nothing else.
+    battery::sweep(&backend, &capped_path).await;
+    clear_stale(&app_slice, monotonic_micros());
+
+    let mut saver = Saver::new(manual.load(Ordering::Relaxed));
+    if let Some(sys) = &system {
+        if let Some((b, p)) = read_power(sys).await {
+            saver.set_power(b, p);
+        }
+    }
+    let iface = conn.object_server().interface::<_, Priority>(OBJ_PATH).await?;
+    let mut d = Daemon {
+        backend,
+        saver,
+        applier: Applier::default(),
+        app_slice,
+        manual_path,
+        capped_path,
+        iface,
+        dbus,
+        manual,
+        active,
+        can_manual,
+        last_manual: false,
+        last_active: false,
+        recorded: Default::default(),
+    };
+    d.refresh().await;
+
     let mut focus = Focus::new(CgroupMarker, monotonic_micros);
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     loop {
+        // While the saver is on, look again now and then: apps that start later are limited at the next look.
+        let scan_on = d.saver.is_on();
+        let rescan = async {
+            if scan_on {
+                tokio::time::sleep(RESCAN).await
+            } else {
+                std::future::pending::<()>().await
+            }
+        };
+        let released_next = async {
+            match released.as_mut() {
+                Some(s) => s.next().await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             _ = term.recv() => break,
             _ = int.recv() => break,
-            pid = debounce(&mut rx, DEBOUNCE) => match pid {
-                Some(pid) => focus.focus(target_for_pid(pid)),
-                None => break,
-            },
+            pid = front_rx.recv() => {
+                let Some(pid) = pid else { break };
+                let target = target_for_pid(pid);
+                focus.focus(target.clone());
+                if let Target::App(dir) = target {
+                    d.saver.set_front(dir.rsplit('/').next().map(str::to_string));
+                    d.refresh().await;
+                }
+            }
+            on = manual_rx.recv() => {
+                let Some(on) = on else { break };
+                if !d.saver.set_manual(on) {
+                    tracing::info!("battery saver switch refused: not on battery");
+                }
+                d.refresh().await;
+            }
+            _ = power.next() => {
+                if let Some(sys) = &system {
+                    if let Some((b, p)) = read_power(sys).await {
+                        d.saver.set_power(b, p);
+                    }
+                }
+                d.refresh().await;
+            }
+            _ = meeting_changes.next() => d.refresh().await,
+            msg = released_next => {
+                if let Some(Ok(m)) = msg {
+                    if let Ok(cookie) = m.body().deserialize::<u32>() {
+                        if d.applier.released(cookie, &mut d.saver) {
+                            tracing::info!("power-saver hold released by someone else: limits lifted");
+                            d.refresh().await;
+                        }
+                    }
+                }
+            }
+            _ = rescan => d.refresh().await,
         }
     }
     tracing::info!("stopping");
+    let actions = d.saver.shutdown();
+    d.applier.apply(&d.backend, &mut d.saver, actions).await;
+    d.record_capped();
+    // The manual flag file stays: it has to survive a restart of the service.
+    d.active.store(false, Ordering::Relaxed);
     focus.deactivate();
     let _ = conn.release_name(BUS_NAME).await;
     Ok(())
