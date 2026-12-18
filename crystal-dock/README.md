@@ -9,7 +9,7 @@ New accounts get these settings in `/etc/skel/.config/crystal-dock/KDE/`, and a
 copy in `generic/`, which Crystal Dock reads when `XDG_CURRENT_DESKTOP` is unset
 (without it, its first-run window appears with the Version Checker ticked):
 
-- `panel_1.conf`: Settings, Discover, Files and Firefox, the application menu
+- `panel_1.conf`: Settings, App Library, Files and Firefox, the application menu
   and Trash; Intelligent Auto Hide (the dock gets out of the way only when a
   window covers it). The Version Checker, which asks api.github.com for new
   releases, is off.
