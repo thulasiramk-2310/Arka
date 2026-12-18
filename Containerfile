@@ -133,6 +133,9 @@ COPY systemd/greenboot-set-rollback-trigger.service.d/10-arkaos-stop-at-shutdown
 COPY greenboot/40-arkaos-services.sh /usr/lib/greenboot/check/required.d/40-arkaos-services.sh
 COPY arka-apply-look /usr/libexec/arka-apply-look
 COPY arka-wallpaper /usr/libexec/arka-wallpaper
+# Opening a Windows program (.exe, .msi): hands it to Bottles if installed, else explains (arka-windows-app).
+COPY arka-windows-app /usr/libexec/arka-windows-app
+COPY desktop-files/org.arka.windows-app.desktop /usr/share/applications/org.arka.windows-app.desktop
 COPY autostart/arka-wallpaper-location.desktop /etc/xdg/autostart/arka-wallpaper-location.desktop
 COPY convert/arka-convert /usr/bin/arka-convert
 COPY apps/arka-install /usr/bin/arka
@@ -764,6 +767,10 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
     dnf install --setopt=keepcache=True --setopt=install_weak_deps=False -y -q distrobox
 COPY --from=files / /
+# Windows programs open with ArkaOS's handler (Bottles if installed, else a short explanation). Users can
+# override it in Dolphin (Open with... > Remember) or System Settings > Default Applications; their
+# ~/.config/mimeapps.list wins. Fails the build if something already ships /etc/xdg/mimeapps.list.
+RUN test ! -e /etc/xdg/mimeapps.list && printf '%s\n' '[Default Applications]' 'application/vnd.microsoft.portable-executable=org.arka.windows-app.desktop' 'application/x-msdownload=org.arka.windows-app.desktop' 'application/x-ms-dos-executable=org.arka.windows-app.desktop' 'application/x-msi=org.arka.windows-app.desktop' > /etc/xdg/mimeapps.list
 # Flathub's remote list is shipped in the image, pinned by sha256 (flathub/), and added to each
 # account's Flatpak remotes at first login by the user unit enabled here. Works offline.
 RUN cd /usr/share/arkaos && sha256sum -c flathub.sha256 && \
@@ -773,7 +780,7 @@ COPY lockscreen/arka-lockscreen-patch.py /tmp/arka-lockscreen-patch.py
 RUN python3 /tmp/arka-lockscreen-patch.py && rm /tmp/arka-lockscreen-patch.py
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=arkaos/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=arkaos' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-wallpaper /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/lib/greenboot/check/required.d/40-arkaos-services.sh /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/libexec/arka-network-settings /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
+    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-wallpaper /usr/libexec/arka-windows-app /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/lib/greenboot/check/required.d/40-arkaos-services.sh /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/libexec/arka-network-settings /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/bin/bootc upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-arkaos-no-auto-reboot.conf && \
