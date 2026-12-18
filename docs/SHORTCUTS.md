@@ -36,3 +36,15 @@ It has not been tried on real hardware.
 New accounts start with three spaces. The wheel keys open a ring that waits for a file: start dragging a file, then
 move it over the ring. To use a file without dragging, right-click it and choose Convert with the format wheel or
 Edit with the edit wheel.
+
+## Touchpad gestures
+
+| Gesture | What it does | Whose | Checked |
+|---|---|---|---|
+| Three fingers up | Overview of all windows and spaces | ArkaOS's KWin plugin | Not tried yet (needs a VM run with `scripts/vm/touchpad-swipe.py`, then hardware) |
+| Three fingers down | Show the desktop | ArkaOS's KWin plugin | Not tried yet |
+| Three fingers left or right | Switch spaces | Plasma's own | Not checked by us |
+| Four-finger gestures | Whatever Plasma sets | Plasma's own | Not checked by us |
+
+The two ArkaOS gestures need a touchpad that reports three fingers. They can be turned off in
+Settings > Devices > Touchpad gestures, which appears only when a touchpad is found.
