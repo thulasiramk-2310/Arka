@@ -1,3 +1,8 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::time::Instant;
+
 use crate::config::Config;
 use crate::error::ArkadError;
 use crate::state::SharedState;
@@ -8,40 +13,73 @@ use super::AsyncEnforcer;
 /// connections are still allowed.
 const ZONE: &str = "arkaos";
 
-pub struct FirewallEnforcer;
+/// The full firewall-cmd check runs when firewalld reports a change and at least this often.
+pub const FULL_CHECK_EVERY: Duration = Duration::from_secs(600);
+/// While nobody is listening for firewalld's signals, the full check runs this often instead.
+pub const UNWATCHED_CHECK_EVERY: Duration = Duration::from_secs(60);
 
-impl FirewallEnforcer {
-    pub fn new(_cfg: &Config) -> Self { Self }
+/// The last full check: when it ran and what it found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LastCheck {
+    at: Instant,
+    confirmed: bool,
+    mdns_allowed: bool,
 }
 
-#[async_trait::async_trait]
-impl AsyncEnforcer for FirewallEnforcer {
-    fn name(&self) -> &'static str { "firewall" }
+/// Does this observation need the full firewall-cmd check? Yes when firewalld reported a
+/// change, there is no earlier result, the earlier result was not a confirmation (keep
+/// retrying), or the earlier check is `every` old.
+fn needs_full_check(last: Option<&LastCheck>, now: Instant, changed: bool, every: Duration) -> bool {
+    match last {
+        None => true,
+        Some(l) => changed || !l.confirmed || now.duration_since(l.at) >= every,
+    }
+}
 
-    async fn enforce(&self) -> Result<(), ArkadError> {
-        if crate::command::run("systemctl", &["is-active", "--quiet", "firewalld"]).await.is_err() {
-            crate::command::run("systemctl", &["start", "firewalld"]).await?;
-        }
-        let out = crate::command::run_patient("firewall-cmd", &["--get-default-zone"]).await?;
-        if String::from_utf8_lossy(&out.stdout).trim() != ZONE {
-            crate::command::run_patient("firewall-cmd", &["--set-default-zone", ZONE]).await?;
-        }
-        // Interfaces the user moved to another zone are left alone; they show
-        // up as "Needs attention" instead of being silently changed back.
-        Ok(())
+pub struct FirewallEnforcer {
+    firewall_cmd: String,
+    /// Set when firewalld reported a change; the next observation runs the full check.
+    changed: Arc<AtomicBool>,
+    last: Mutex<Option<LastCheck>>,
+    full_every: Duration,
+    /// True while the watcher is subscribed to firewalld's signals.
+    watching: Arc<AtomicBool>,
+    unwatched_every: Duration,
+}
+
+impl FirewallEnforcer {
+    pub fn new(_cfg: &Config) -> Self { Self::with_command("firewall-cmd") }
+
+    fn with_command(firewall_cmd: impl Into<String>) -> Self {
+        Self { firewall_cmd: firewall_cmd.into(), changed: Arc::new(AtomicBool::new(false)),
+               last: Mutex::new(None), full_every: FULL_CHECK_EVERY,
+               watching: Arc::new(AtomicBool::new(false)), unwatched_every: UNWATCHED_CHECK_EVERY }
     }
 
-    async fn update_state(&self, state: &SharedState) {
+    /// The flag the firewalld watcher sets to say "check now".
+    pub fn changed_flag(&self) -> Arc<AtomicBool> { self.changed.clone() }
+
+    /// The flag the watcher keeps true while it is subscribed.
+    pub fn watching_flag(&self) -> Arc<AtomicBool> { self.watching.clone() }
+
+    /// How old the last full check may get: ten minutes with the watcher up, a minute without it.
+    fn check_every(&self) -> Duration {
+        if self.watching.load(Ordering::SeqCst) { self.full_every } else { self.unwatched_every }
+    }
+
+    /// The full check: (firewall confirmed, mdns listed in the zone).
+    async fn check(&self) -> (bool, bool) {
+        let fw = self.firewall_cmd.as_str();
         // Check runtime rules, not just the zone's name: firewall-config and
         // other applications can add exceptions without changing that name.
         let (zones, rules, direct, passthroughs, policies, dhcp, mdns) = tokio::join!(
-            crate::command::run_patient("firewall-cmd", &["--get-active-zones"]),
-            crate::command::run_patient("firewall-cmd", &["--zone=arkaos", "--list-all"]),
-            crate::command::run_patient("firewall-cmd", &["--direct", "--get-all-rules"]),
-            crate::command::run_patient("firewall-cmd", &["--direct", "--get-all-passthroughs"]),
-            crate::command::run_patient("firewall-cmd", &["--list-all-policies"]),
-            crate::command::run_patient("firewall-cmd", &["--info-service=dhcpv6-client"]),
-            crate::command::run_patient("firewall-cmd", &["--info-service=mdns"]),
+            crate::command::run_patient(fw, &["--get-active-zones"]),
+            crate::command::run_patient(fw, &["--zone=arkaos", "--list-all"]),
+            crate::command::run_patient(fw, &["--direct", "--get-all-rules"]),
+            crate::command::run_patient(fw, &["--direct", "--get-all-passthroughs"]),
+            crate::command::run_patient(fw, &["--list-all-policies"]),
+            crate::command::run_patient(fw, &["--info-service=dhcpv6-client"]),
+            crate::command::run_patient(fw, &["--info-service=mdns"]),
         );
         // A failed mdns lookup is empty text: restrictive_zone then accepts mdns only if it is not listed.
         let mdns_text = mdns.map(|m| String::from_utf8_lossy(&m.stdout).into_owned()).unwrap_or_default();
@@ -56,9 +94,43 @@ impl AsyncEnforcer for FirewallEnforcer {
                 && dhcp_service_is_narrow(&String::from_utf8_lossy(&h.stdout)),
             _ => false,
         };
+        (on, on && zone_lists_mdns(&rules_text))
+    }
+}
+
+#[async_trait::async_trait]
+impl AsyncEnforcer for FirewallEnforcer {
+    fn name(&self) -> &'static str { "firewall" }
+
+    async fn enforce(&self) -> Result<(), ArkadError> {
+        // We are about to change the firewall: the check that follows must be a full one.
+        self.changed.store(true, Ordering::SeqCst);
+        if crate::command::run("systemctl", &["is-active", "--quiet", "firewalld"]).await.is_err() {
+            crate::command::run("systemctl", &["start", "firewalld"]).await?;
+        }
+        let out = crate::command::run_patient(&self.firewall_cmd, &["--get-default-zone"]).await?;
+        if String::from_utf8_lossy(&out.stdout).trim() != ZONE {
+            crate::command::run_patient(&self.firewall_cmd, &["--set-default-zone", ZONE]).await?;
+        }
+        // Interfaces the user moved to another zone are left alone; they show
+        // up as "Needs attention" instead of being silently changed back.
+        Ok(())
+    }
+
+    async fn update_state(&self, state: &SharedState) {
+        let changed = self.changed.swap(false, Ordering::SeqCst);
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (on, mdns) = if needs_full_check(last.as_ref(), Instant::now(), changed, self.check_every()) {
+            let (confirmed, mdns_allowed) = self.check().await;
+            *self.last.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(LastCheck { at: Instant::now(), confirmed, mdns_allowed });
+            (confirmed, mdns_allowed)
+        } else {
+            last.map(|l| (l.confirmed, l.mdns_allowed)).unwrap_or((false, false))
+        };
         let mut s = state.write().await;
         s.firewall = on;
-        s.mdns_allowed = on && zone_lists_mdns(&rules_text);
+        s.mdns_allowed = mdns;
     }
 }
 
@@ -268,5 +340,131 @@ gateway-world-to-HOST (disabled)\n  target: CONTINUE\n  ingress-zones: external 
         assert!(!only_zone_active("arkaos\n  interfaces: wlp2s0\nhome\n  interfaces: enp3s0\n", "arkaos"));
         assert!(!only_zone_active("FedoraWorkstation (default)\n  interfaces: wlp2s0\n", "arkaos"));
         assert!(!only_zone_active("", "arkaos"));
+    }
+
+    mod timing {
+        use super::super::*;
+        struct Fixture { dir: std::path::PathBuf, enforcer: FirewallEnforcer }
+
+        impl Fixture {
+            fn new(tag: &str) -> Self {
+                let dir = std::env::temp_dir().join(format!("arkad-firewall-test-{}-{tag}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let script = dir.join("firewall-cmd");
+                std::fs::write(&script, format!(r#"#!/bin/sh
+echo "$*" >> "{calls}"
+case "$*" in
+  "--get-active-zones") printf 'arkaos (default)\n  interfaces: eth0\n' ;;
+  "--zone=arkaos --list-all") printf 'arkaos (active)\n  target: %%%%REJECT%%%%\n  services: dhcpv6-client\n  ports: \n  protocols: \n  source-ports: \n  forward-ports: \n  rich rules: \n' ;;
+  "--info-service=dhcpv6-client") printf 'dhcpv6-client\n  ports: 546/udp\n  protocols: \n  source-ports: \n  helpers: \n  destination: ipv6:fe80::/64\n  includes: \n' ;;
+  *) ;;
+esac
+"#, calls = dir.join("calls").display())).unwrap();
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let enforcer = FirewallEnforcer::with_command(script.to_str().unwrap());
+                Fixture { dir, enforcer }
+            }
+
+            fn calls(&self) -> usize {
+                std::fs::read_to_string(self.dir.join("calls")).map(|t| t.lines().count()).unwrap_or(0)
+            }
+        }
+
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); }
+        }
+
+        // Real time with a short interval: paused time would also fast-forward the timeouts
+        // around the firewall-cmd child processes. The ten-minute figure itself is tested below.
+        #[tokio::test]
+        async fn the_full_check_runs_when_signalled_and_when_the_interval_has_passed() {
+            let mut f = Fixture::new("fallback");
+            f.enforcer.full_every = Duration::from_millis(400);
+            f.enforcer.watching_flag().store(true, Ordering::SeqCst);
+            let state: SharedState = Default::default();
+            f.enforcer.update_state(&state).await;
+            let first = f.calls();
+            assert!(first > 0 && state.read().await.firewall, "the fake zone must be confirmed");
+
+            // Quiet observations: no firewall-cmd at all, and the last result stands.
+            for _ in 0..5 { f.enforcer.update_state(&state).await; }
+            assert_eq!(f.calls(), first, "no firewall-cmd call inside the interval");
+            assert!(state.read().await.firewall);
+
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            f.enforcer.update_state(&state).await;
+            assert_eq!(f.calls(), first * 2, "a full check once the interval has passed");
+
+            // A change reported by firewalld forces a check now, and the flag is spent.
+            f.enforcer.changed_flag().store(true, Ordering::SeqCst);
+            f.enforcer.update_state(&state).await;
+            assert_eq!(f.calls(), first * 3);
+            f.enforcer.update_state(&state).await;
+            assert_eq!(f.calls(), first * 3);
+        }
+
+        #[tokio::test]
+        async fn without_the_watcher_the_short_interval_applies() {
+            let mut f = Fixture::new("unwatched");
+            f.enforcer.full_every = Duration::from_secs(3600);
+            f.enforcer.unwatched_every = Duration::from_millis(200);
+            let state: SharedState = Default::default();
+            f.enforcer.update_state(&state).await;
+            let first = f.calls();
+            f.enforcer.update_state(&state).await;
+            assert_eq!(f.calls(), first, "inside the short interval nothing runs");
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            f.enforcer.update_state(&state).await;
+            assert_eq!(f.calls(), first * 2, "not watching: the short interval applies");
+            // Watching again: back to the long one.
+            f.enforcer.watching_flag().store(true, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            f.enforcer.update_state(&state).await;
+            assert_eq!(f.calls(), first * 2, "watching: the long interval applies");
+        }
+
+        #[test]
+        fn the_shipped_intervals_are_ten_minutes_and_one_minute() {
+            assert_eq!(UNWATCHED_CHECK_EVERY, Duration::from_secs(60));
+            assert_eq!(FULL_CHECK_EVERY, Duration::from_secs(600));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn ten_minutes_pass_on_a_paused_clock() {
+            let ten = FULL_CHECK_EVERY;
+            let l = LastCheck { at: Instant::now(), confirmed: true, mdns_allowed: false };
+            for _ in 0..9 {
+                tokio::time::advance(Duration::from_secs(60)).await;
+                assert!(!needs_full_check(Some(&l), Instant::now(), false, ten));
+            }
+            tokio::time::advance(Duration::from_secs(60)).await;
+            assert!(needs_full_check(Some(&l), Instant::now(), false, ten));
+        }
+
+        #[test]
+        fn the_decision_is_pure() {
+            let now = Instant::now();
+            let ten = Duration::from_secs(600);
+            let l = LastCheck { at: now, confirmed: true, mdns_allowed: false };
+            assert!(needs_full_check(None, now, false, ten));
+            assert!(!needs_full_check(Some(&l), now, false, ten));
+            assert!(needs_full_check(Some(&l), now, true, ten));
+            assert!(needs_full_check(Some(&l), now + ten, false, ten));
+            assert!(!needs_full_check(Some(&l), now + ten - Duration::from_secs(1), false, ten));
+            assert!(needs_full_check(Some(&LastCheck { confirmed: false, ..l }), now, false, ten));
+        }
+
+        #[tokio::test]
+        async fn a_failed_check_is_looked_at_again_at_once() {
+            let state: SharedState = Default::default();
+            // `false` fails every firewall-cmd call: not confirmed, so every observation checks again.
+            let e = FirewallEnforcer::with_command("false");
+            e.update_state(&state).await;
+            assert!(!state.read().await.firewall);
+            let last = e.last.lock().unwrap().clone();
+            assert!(needs_full_check(last.as_ref(), Instant::now(), false, Duration::from_secs(600)));
+        }
     }
 }

@@ -1,0 +1,17 @@
+[package]
+name = "arka-meeting"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "arka-meeting"
+path = "src/main.rs"
+
+# Meeting mode agent: holds Do Not Disturb, screen and power inhibits for as long
+# as it runs, and publishes org.arka.Meeting1 on the session bus while it does.
+[dependencies]
+zbus = { version = "5", features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "macros", "signal", "time"] }
+futures-util = "0.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

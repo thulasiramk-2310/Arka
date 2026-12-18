@@ -54,6 +54,17 @@ RUN cmake -S /build-edit -B /build-edit/out -DCMAKE_BUILD_TYPE=Release && cmake 
 COPY clipboard/arka-paste.c clipboard/build.sh clipboard/patch-popup.sh /build-paste/
 RUN sh /build-paste/build.sh /build-paste/arka-paste
 
+# Stage 2c2: touchpad gestures, a KWin binary plugin (kwin-gestures/).
+# KWin loads binary plugins only when built for its exact release, so the version of
+# kwin-devel used here is written down and the final stage refuses to ship the plugin
+# if its kwin differs.
+FROM docker.io/fedora:${FEDORA_VERSION} AS gestures-builder
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q kwin-devel extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kconfig-devel kf6-kcoreaddons-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel wayland-devel libepoxy-devel libdrm-devel vulkan-headers cmake gcc-c++
+COPY kwin-gestures/ /build-gestures/
+RUN cmake -S /build-gestures -B /build-gestures/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build-gestures/out -j"$(nproc)" && \
+    (cd /build-gestures/out && ./test_decision && QT_QPA_PLATFORM=offscreen ./check_load ./arka-gestures.so) && \
+    rpm -q kwin-devel --qf '%{VERSION}-%{RELEASE}' > /build-gestures/out/kwin-version
+
 # Stage 2d: VARA, version control (github.com/thulasiramk-2310/vara), built from its v0.4.5 release, with
 # the web interface of its Hub. The checkout must be exactly the release commit, so a moved tag fails the
 # build instead of changing what ships. The interface is a React app, built by VARA's own script from its
@@ -97,6 +108,21 @@ COPY firewalld/arkaos.xml /usr/lib/firewalld/zones/arkaos.xml
 COPY kernel/10-arkaos-hardening.toml /usr/lib/bootc/kargs.d/10-arkaos-hardening.toml
 COPY kernel/60-arkaos-hardening.conf /usr/lib/sysctl.d/60-arkaos-hardening.conf
 COPY kernel/20-arkaos-recovery.toml /usr/lib/bootc/kargs.d/20-arkaos-recovery.toml
+COPY kernel/61-arkaos-zram-vm.conf /usr/lib/sysctl.d/61-arkaos-zram-vm.conf
+COPY systemd/plocate-updatedb.service.d/10-arkaos-ac-power.conf /usr/lib/systemd/system/plocate-updatedb.service.d/10-arkaos-ac-power.conf
+# Gentler background updates: idle priority, skipped on battery or a metered network unless
+# the last successful download is over 3 days old (arka-update-gate).
+COPY arka-update-gate /usr/libexec/arka-update-gate
+COPY systemd/bootc-fetch-apply-updates.service.d/20-arkaos-update-gate.conf /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/20-arkaos-update-gate.conf
+# Meeting mode: update and upkeep jobs that have not started wait while it is on (arka-meeting-wait).
+# Left out on purpose: arka-bootc-status, systemd-tmpfiles-clean, grub-boot-success, greenboot, unbound-anchor.
+COPY arka-meeting-wait /usr/libexec/arka-meeting-wait
+COPY systemd/meeting-gate/50-arkaos-meeting.conf /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/50-arkaos-meeting.conf
+COPY systemd/meeting-gate/50-arkaos-meeting.conf /usr/lib/systemd/system/fstrim.service.d/50-arkaos-meeting.conf
+COPY systemd/meeting-gate/50-arkaos-meeting.conf /usr/lib/systemd/system/logrotate.service.d/50-arkaos-meeting.conf
+COPY systemd/meeting-gate/50-arkaos-meeting.conf /usr/lib/systemd/system/plocate-updatedb.service.d/50-arkaos-meeting.conf
+COPY systemd/meeting-gate/50-arkaos-meeting.conf /usr/lib/systemd/system/raid-check.service.d/50-arkaos-meeting.conf
+COPY systemd/meeting-gate/50-arkaos-meeting.conf /usr/lib/systemd/system/rpm-ostree-countme.service.d/50-arkaos-meeting.conf
 COPY arka-arm-boot-counter /usr/libexec/arka-arm-boot-counter
 COPY arka-stale-trigger-check /usr/libexec/arka-stale-trigger-check
 COPY autostart/arka-privacy-dots.desktop /etc/xdg/autostart/arka-privacy-dots.desktop
@@ -107,6 +133,11 @@ COPY crystal-dock/arka-dock-start /usr/libexec/arka-dock-start
 COPY kwin-scripts/arka-showdesktop /usr/share/kwin/scripts/arka-showdesktop
 COPY kwin-scripts/arka-showdesktop-keys /usr/libexec/arka-showdesktop-keys
 COPY autostart/arka-showdesktop-keys.desktop /etc/xdg/autostart/arka-showdesktop-keys.desktop
+# The app in front gets a larger share of the processor and disk when apps compete: arka-priority marks its
+# cgroup and uresourced does the weighting. A KWin script reports the window in front.
+COPY kwin-scripts/arka-focus /usr/share/kwin/scripts/arka-focus
+COPY systemd/arka-priority.service /usr/lib/systemd/user/arka-priority.service
+COPY systemd/dbus-1-org.arka.Priority.service /usr/share/dbus-1/services/org.arka.Priority.service
 # A browser whose graphics process is stuck freezes with all its tabs, and KDE only offers to end the whole
 # browser. Restart just the graphics process instead.
 COPY kwin-scripts/arka-unstick-helper /usr/libexec/arka-unstick
@@ -133,6 +164,9 @@ COPY systemd/greenboot-set-rollback-trigger.service.d/10-arkaos-stop-at-shutdown
 COPY greenboot/40-arkaos-services.sh /usr/lib/greenboot/check/required.d/40-arkaos-services.sh
 COPY arka-apply-look /usr/libexec/arka-apply-look
 COPY arka-wallpaper /usr/libexec/arka-wallpaper
+# Opening a Windows program (.exe, .msi): hands it to Bottles if installed, else explains (arka-windows-app).
+COPY arka-windows-app /usr/libexec/arka-windows-app
+COPY desktop-files/org.arka.windows-app.desktop /usr/share/applications/org.arka.windows-app.desktop
 COPY autostart/arka-wallpaper-location.desktop /etc/xdg/autostart/arka-wallpaper-location.desktop
 COPY convert/arka-convert /usr/bin/arka-convert
 COPY apps/arka-install /usr/bin/arka
@@ -188,6 +222,8 @@ COPY flathub/flathub.flatpakrepo /usr/share/arkaos/flathub.flatpakrepo
 COPY flathub/flathub.sha256 /usr/share/arkaos/flathub.sha256
 COPY flathub/arka-flathub-setup /usr/libexec/arka-flathub-setup
 COPY systemd/arka-flathub.service /usr/lib/systemd/user/arka-flathub.service
+# Meeting mode: an agent that Settings starts and stops (systemd/arka-meeting.service).
+COPY systemd/arka-meeting.service /usr/lib/systemd/user/arka-meeting.service
 
 FROM scratch AS bins
 COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/arkad /usr/bin/arkad
@@ -208,6 +244,8 @@ COPY --from=shell-builder /build/target/release/arka-oobe /usr/bin/arka-oobe
 COPY --from=builder /arka-install/target/x86_64-unknown-linux-musl/release/arka-install /usr/libexec/arka-install
 COPY --from=shell-builder /build/target/release/arka-install-ui /usr/bin/arka-install-ui
 COPY --from=shell-builder /build/target/release/arka-privacy-dots /usr/bin/arka-privacy-dots
+COPY --from=shell-builder /build/target/release/arka-priority /usr/bin/arka-priority
+COPY --from=shell-builder /build/target/release/arka-meeting /usr/bin/arka-meeting
 COPY --from=wheel-builder /build/out/arka-wheel /usr/bin/arka-wheel
 COPY --from=wheel-builder /build-edit/out/arka-edit /usr/bin/arka-edit
 COPY --from=wheel-builder /build-paste/arka-paste /usr/libexec/arka-paste
@@ -252,7 +290,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     @kde-desktop-environment sddm \
     pipewire wireplumber pipewire-pulseaudio xorg-x11-server-Xwayland \
     libadwaita flatpak python3-gobject-base toolbox xdg-user-dirs brightnessctl \
-    bluez bluez-tools zram-generator-defaults
+    bluez bluez-tools zram-generator-defaults uresourced
 
 # Enable SDDM (started once firstboot flips the default to graphical.target).
 # Default to the Plasma Wayland session.
@@ -285,6 +323,15 @@ RUN mkdir -p /etc/skel/.config/mako /etc/skel/Pictures && \
 # Timezone: Asia/Kolkata (UTC+5:30)
 RUN ln -sf /usr/share/zoneinfo/Asia/Kolkata /etc/localtime && \
     echo "Asia/Kolkata" > /etc/timezone
+
+# Updates: keep systemd's ESP automount off /boot. On ostree 2026.4 + systemd 259 the
+# gpt-auto generator stacks an autofs on ostree's /boot bind mount, and
+# ostree-finalize-staged then fails at reboot ("Remounting /boot read-write: Invalid
+# argument"), so the update is not applied (bootc-dev/bootc#2402, #2772; fixed in
+# ostree 2026.7). root= is always on the command line, so the generator has nothing
+# else to do here. Seen and fixed in a VM 2026-12-18. Drop once ostree >= 2026.7.
+RUN mkdir -p /etc/systemd/system-generators && \
+    ln -sf /dev/null /etc/systemd/system-generators/systemd-gpt-auto-generator
 
 # Silence console: kernel printk level=1 (EMERG+ALERT only) + no systemd status lines
 RUN mkdir -p /etc/sysctl.d /etc/systemd/system.conf.d && \
@@ -764,16 +811,20 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
     dnf install --setopt=keepcache=True --setopt=install_weak_deps=False -y -q distrobox
 COPY --from=files / /
+# Windows programs open with ArkaOS's handler (Bottles if installed, else a short explanation). Users can
+# override it in Dolphin (Open with... > Remember) or System Settings > Default Applications; their
+# ~/.config/mimeapps.list wins. Fails the build if something already ships /etc/xdg/mimeapps.list.
+RUN test ! -e /etc/xdg/mimeapps.list && printf '%s\n' '[Default Applications]' 'application/vnd.microsoft.portable-executable=org.arka.windows-app.desktop' 'application/x-msdownload=org.arka.windows-app.desktop' 'application/x-ms-dos-executable=org.arka.windows-app.desktop' 'application/x-msi=org.arka.windows-app.desktop' > /etc/xdg/mimeapps.list
 # Flathub's remote list is shipped in the image, pinned by sha256 (flathub/), and added to each
 # account's Flatpak remotes at first login by the user unit enabled here. Works offline.
 RUN cd /usr/share/arkaos && sha256sum -c flathub.sha256 && \
-    systemctl --global enable arka-flathub.service
+    systemctl --global enable arka-flathub.service arka-priority.service
 # Session lock screen (Meta+L): the ArkaOS clock placement. The script stops the build if Plasma's file changed.
 COPY lockscreen/arka-lockscreen-patch.py /tmp/arka-lockscreen-patch.py
 RUN python3 /tmp/arka-lockscreen-patch.py && rm /tmp/arka-lockscreen-patch.py
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=arkaos/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=arkaos' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-wallpaper /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/lib/greenboot/check/required.d/40-arkaos-services.sh /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/libexec/arka-network-settings /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
+    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-wallpaper /usr/libexec/arka-windows-app /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/lib/greenboot/check/required.d/40-arkaos-services.sh /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/libexec/arka-network-settings /usr/libexec/arka-update-gate /usr/libexec/arka-meeting-wait /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/bin/bootc upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-arkaos-no-auto-reboot.conf && \
@@ -834,8 +885,14 @@ RUN chmod 755 /usr/bin/arkad /usr/bin/arka-pulsed /usr/bin/arka-oobe \
       /usr/bin/arka-dashboard /usr/bin/arka-wifi /usr/bin/arka-update \
       /usr/bin/arka-hotkeys /usr/bin/arka-capsule /usr/bin/arka-perms \
       /usr/bin/arka-settings-gtk /usr/bin/arka-welcome /usr/bin/arka-sound \
-      /usr/bin/arka-bluetooth /usr/bin/arka-privacy-tray /usr/bin/arka-privacy-dots \
+      /usr/bin/arka-bluetooth /usr/bin/arka-privacy-tray /usr/bin/arka-privacy-dots /usr/bin/arka-priority /usr/bin/arka-meeting \
       /usr/libexec/arka-install /usr/bin/arka-install-ui
+
+# The gestures plugin (kwin-gestures/). KWin ignores or crashes on a plugin built for
+# another release, so the build stops if this image's kwin is not the one the plugin was built for.
+RUN --mount=type=bind,from=gestures-builder,source=/build-gestures/out,target=/tmp/gestures \
+    test "$(rpm -q kwin --qf '%{VERSION}-%{RELEASE}')" = "$(cat /tmp/gestures/kwin-version)" && \
+    install -D -m 755 /tmp/gestures/arka-gestures.so /usr/lib64/qt6/plugins/kwin/plugins/arka-gestures.so
 
 # Keep updates small: leave out the package manager's logs, which differ on every build, and give the
 # files that no Fedora package owns a piece of their own (the script says why). Must stay last.

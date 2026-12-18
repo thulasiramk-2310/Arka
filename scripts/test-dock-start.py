@@ -68,7 +68,16 @@ class DockStart(unittest.TestCase):
         conf = self.account("org.kde.dolphin;org.mozilla.firefox;org.kde.konsole;org.kde.discover;arka-dashboard;org.kde.kcalc;systemsettings")
         self.start()
         self.assertEqual(self.launchers(conf), ["org.kde.dolphin", "org.mozilla.firefox", "org.kde.konsole",
-                                                 "org.kde.discover", "org.arka.dashboard", "org.kde.kcalc", "systemsettings"])
+                                                 "org.arka.capsule", "org.arka.dashboard", "org.kde.kcalc", "systemsettings"])
+
+    def test_discover_becomes_app_library_once(self):
+        conf = self.account("org.kde.dolphin;org.kde.discover;org.arka.settings")
+        self.start()
+        self.assertEqual(self.launchers(conf), ["org.kde.dolphin", "org.arka.capsule", "org.arka.settings"])
+        # A user who pins Discover again afterwards keeps it.
+        conf.write_text(conf.read_text().replace("org.arka.capsule", "org.kde.discover"))
+        self.start()
+        self.assertEqual(self.launchers(conf), ["org.kde.dolphin", "org.kde.discover", "org.arka.settings"])
 
     def test_every_renamed_app_is_covered(self):
         names = "bluetooth capsule dashboard hotkeys perms settings sound update wifi".split()

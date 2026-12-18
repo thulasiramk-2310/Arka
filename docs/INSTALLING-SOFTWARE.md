@@ -50,6 +50,15 @@ distrobox-export --app htop
 
 An entry named "Htop (on box)" then appears in your applications list. Take it away again with `distrobox-export --app htop --delete`. Run both commands inside the container. Replace `htop` with the app's name.
 
+## Windows programs
+
+- **Opening a .exe or .msi.** If Bottles (`com.usebottles.bottles` on Flathub, listed in the App Library) is installed, the file opens in Bottles, where you choose which bottle (Windows environment) to use. If Bottles is not installed, ArkaOS shows a dialog that explains this and offers to open the App Library. Nothing is installed for you. The first time Bottles starts, it downloads the Windows parts it needs, so open the file again after that.
+- **Other Windows files.** Files ending in .dll, .sys, .efi, .ocx, .cpl, .drv or .scr are parts of Windows programs, not programs. They cannot be opened on their own.
+- **Many programs run, not all.** Games with anti-cheat, programs that install drivers and programs that need parts of the Windows kernel generally do not run. To check one program, search the Wine AppDB (appdb.winehq.org) or, for games, ProtonDB (protondb.com). ArkaOS has no list of its own.
+- **Permissions.** Bottles runs as a Flatpak with wide permissions (all devices, X11, developer features). ArkaOS does not treat that as a security boundary, and Wine does not make a program safe. Do not run a program you would not run on Windows.
+- **Changing the choice.** In Dolphin, right-click the file, choose Open With, pick another program and tick Remember. Or use System Settings, Default Applications. Your choice replaces ArkaOS's default.
+- Tested: the handler's logic against a fake `flatpak` (`scripts/test-windows-app.py`). Not tested on ArkaOS: opening a program in Bottles, the dialog, .msi installers, real hardware.
+
 ## Docker, Compose and Kubernetes
 
 Podman is on the image and runs containers without an administrator password. We tried everything below in a virtual machine on 13 December 2026, as an ordinary user, not on a real computer.

@@ -205,6 +205,15 @@ fn install(css: &str, priority: u32) {
     }
 }
 
+/// The user's kdeglobals file (`$XDG_CONFIG_HOME` or `~/.config`).
+pub fn kdeglobals_path() -> Option<std::path::PathBuf> {
+    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        Some(d) => std::path::PathBuf::from(d),
+        None => std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config"),
+    };
+    Some(base.join("kdeglobals"))
+}
+
 /// Follow the desktop's Light or Dark look (chosen in setup, changeable in
 /// Settings) and repaint live when it changes. Call once from an adwaita app's
 /// activate handler, instead of forcing dark. ARKA_LOOK=light|dark overrides

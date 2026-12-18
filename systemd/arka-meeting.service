@@ -1,0 +1,18 @@
+[Unit]
+Description=ArkaOS meeting mode
+PartOf=graphical-session.target
+After=graphical-session.target
+
+# Started and stopped from Settings. It has no [Install] section, so it is never
+# on at login or after a reboot, and it ends when you sign out. While it runs it
+# holds Do Not Disturb, the screen and power inhibits (each released when this
+# process ends, however it ends) and owns org.arka.Meeting1 on the session bus.
+# Type=dbus: the unit counts as started only once the name is taken, after the
+# holds. Restart=no: a crash ends meeting mode instead of hiding it.
+[Service]
+Type=dbus
+BusName=org.arka.Meeting1
+ExecStart=/usr/bin/arka-meeting run
+ExecStopPost=/usr/bin/arka-meeting restore
+Restart=no
+TimeoutStopSec=15

@@ -67,7 +67,8 @@ arkaos-firstboot         — first-boot TUI: user creation, autologin choice
 ## How arkad works
 
 A Tokio loop attempts configuration on startup and checks each control on a
-bounded 10–60 second interval. Manual and periodic reconciliation share a mutex;
+bounded 10–60 second interval; the firewall control runs its full check when firewalld
+reports a change (debounced for one second) and at least every 10 minutes. If the watcher loses the bus it reconnects (1 s, doubling to 30 s) and the full check runs every minute until it is back. Changes made outside firewalld (direct nft edits) are not visible to this check, as before. Manual and periodic reconciliation share a mutex;
 subprocesses have timeouts. Failures stay unconfirmed and are retried. Selected
 enforcement/drift/recovery events are appended to
 `/var/log/arkaos/privacy.jsonl` — that file supplies the

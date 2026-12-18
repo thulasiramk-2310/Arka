@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Open with Bottles
+Comment=Opens a Windows program in Bottles, or explains how to get Bottles
+Icon=application-x-ms-dos-executable
+Exec=/usr/libexec/arka-windows-app %f
+NoDisplay=true
+Terminal=false
+MimeType=application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-ms-dos-executable;application/x-msi;

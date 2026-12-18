@@ -26,6 +26,19 @@ on:
       - "scripts/test-network-settings.py"
       - "scripts/test-arka-wallpaper.py"
       - "arka-wallpaper"
+      - "arka-windows-app"
+      - "scripts/test-windows-app.py"
+      - "desktop-files/org.arka.windows-app.desktop"
+      - "arka-update-gate"
+      - "scripts/measure-baseline.sh"
+      - "scripts/test-measure-baseline.py"
+      - "scripts/test-update-gate.py"
+      - "scripts/test-meeting-agent.sh"
+      - "arka-meeting-wait"
+      - "scripts/test-meeting-wait.py"
+      - "systemd/meeting-gate/**"
+      - "systemd/arka-meeting.service"
+      - "arka-shell/arka-meeting/**"
       - "sddm-theme-arkaos/**"
       - "scripts/test-login-sun.mjs"
       - "networkmanager/**"
@@ -36,6 +49,7 @@ on:
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
       - "scripts/test-unstick.py"
+      - "scripts/test-focus.py"
       - "kwin-scripts/**"
       - "flathub/**"
       - "systemd/arka-flathub.service"
@@ -68,6 +82,19 @@ on:
       - "scripts/test-network-settings.py"
       - "scripts/test-arka-wallpaper.py"
       - "arka-wallpaper"
+      - "arka-windows-app"
+      - "scripts/test-windows-app.py"
+      - "desktop-files/org.arka.windows-app.desktop"
+      - "arka-update-gate"
+      - "scripts/measure-baseline.sh"
+      - "scripts/test-measure-baseline.py"
+      - "scripts/test-update-gate.py"
+      - "scripts/test-meeting-agent.sh"
+      - "arka-meeting-wait"
+      - "scripts/test-meeting-wait.py"
+      - "systemd/meeting-gate/**"
+      - "systemd/arka-meeting.service"
+      - "arka-shell/arka-meeting/**"
       - "sddm-theme-arkaos/**"
       - "scripts/test-login-sun.mjs"
       - "networkmanager/**"
@@ -78,6 +105,7 @@ on:
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
       - "scripts/test-unstick.py"
+      - "scripts/test-focus.py"
       - "kwin-scripts/**"
       - "flathub/**"
       - "systemd/arka-flathub.service"
@@ -111,6 +139,8 @@ jobs:
         run: sh -n arka-arm-boot-counter && python3 scripts/test-arm-boot-counter.py
       - name: Test that a stuck browser is freed and nothing else is touched
         run: python3 -I scripts/test-unstick.py
+      - name: Test the focus KWin script against a pretend KWin
+        run: python3 -I scripts/test-focus.py
       - name: Test the Flathub first-login setup with a fake flatpak
         run: sh -n flathub/arka-flathub-setup && python3 scripts/test-flathub-setup.py
       - name: Test the greenboot service check with fake systemctl and sleep
@@ -119,6 +149,14 @@ jobs:
         run: python3 scripts/test-network-settings.py
       - name: Test the wallpaper helper's arguments and the place it picks from the time zone
         run: bash -n arka-wallpaper && python3 -I scripts/test-arka-wallpaper.py
+      - name: Test the Windows program handler against a fake flatpak
+        run: python3 -m py_compile arka-windows-app && python3 -I scripts/test-windows-app.py
+      - name: Test the update gate (battery, metered network, 3-day rule) against fakes
+        run: shellcheck arka-update-gate && sh -n arka-update-gate && python3 -I scripts/test-update-gate.py
+      - name: Test that update and upkeep jobs wait for meeting mode, against fakes
+        run: shellcheck arka-meeting-wait && sh -n arka-meeting-wait && python3 -I scripts/test-meeting-wait.py
+      - name: Test the measurement script's window report against fake /proc and /sys trees
+        run: shellcheck scripts/measure-baseline.sh && python3 -I scripts/test-measure-baseline.py
       - name: Test the change that makes the clipboard history paste
         run: sh -n clipboard/patch-popup.sh && sh -n clipboard/build.sh && python3 -I scripts/test-clipboard-popup.py
       - name: Test the dock's start script
@@ -155,6 +193,11 @@ jobs:
         run: dnf install -y -q gtk4-devel gtk4-layer-shell-devel libadwaita-devel rust cargo gcc pkgconf-pkg-config
       - name: Test every desktop crate including first-run setup
         run: cargo test --locked --manifest-path arka-shell/Cargo.toml --workspace
+      - name: Test the meeting mode agent on a private session bus with fake servers
+        run: |
+          dnf install -y -q dbus-daemon systemd procps-ng
+          cargo build --locked --manifest-path arka-shell/Cargo.toml -p arka-meeting --bins --examples
+          sh scripts/test-meeting-agent.sh arka-shell/target
       - name: Test desktop backends without a display or host services
         run: |
           rustc --edition=2021 --test arka-shell/arka-perms/src/permissions.rs -o /tmp/perms-tests

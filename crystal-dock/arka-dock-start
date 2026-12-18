@@ -62,4 +62,28 @@ for d in KDE generic; do
     [ -n "$(kreadconfig6 --file "$f" --group TaskManager --key currentDesktopTasksOnly)" ] ||
         kwriteconfig6 --file "$f" --group TaskManager --key currentDesktopTasksOnly true
 done
+# App Library is ArkaOS's store, and the dock used to pin KDE's Discover in that place. Swap the pin
+# once, in the same position; an account that pins Discover again afterwards keeps it.
+MARK=$HOME/.config/crystal-dock/.app-library-pin
+if [ ! -f "$MARK" ]; then
+    for d in KDE generic; do
+        f=$HOME/.config/crystal-dock/$d/panel_1.conf
+        [ -f "$f" ] || continue
+        awk '
+            /^launchers="/ {
+                body = $0; sub(/^launchers="/, "", body); sub(/"[ \t]*$/, "", body)
+                n = split(body, items, ";"); out = ""; delete seen
+                for (i = 1; i <= n; i++) {
+                    it = items[i]
+                    if (it == "org.kde.discover") it = "org.arka.capsule"
+                    if (it == "" || (it in seen)) continue
+                    seen[it] = 1; out = out (out == "" ? "" : ";") it
+                }
+                print "launchers=\"" out "\""; next
+            }
+            { print }' "$f" > "$f.new" && ! cmp -s "$f" "$f.new" && mv "$f.new" "$f"
+        rm -f "$f.new"
+    done
+    mkdir -p "$HOME/.config/crystal-dock" && : > "$MARK"
+fi
 exec /usr/bin/crystal-dock

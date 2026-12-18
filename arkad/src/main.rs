@@ -3,6 +3,7 @@ mod config;
 mod reconcile;
 mod enforcers;
 mod error;
+mod firewalld_watch;
 mod ipc;
 pub mod log;
 mod score;
@@ -27,13 +28,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cfg = config::Config::load();
 
+    let firewall = enforcers::firewall::FirewallEnforcer::new(&cfg);
+    let firewall_changed = firewall.changed_flag();
+    let firewall_watching = firewall.watching_flag();
     let enforcers: Arc<Vec<Box<dyn enforcers::AsyncEnforcer>>> = Arc::new(vec![
         Box::new(enforcers::mac::MacEnforcer::new(&cfg)),
         Box::new(enforcers::dns::DnsEnforcer::new(&cfg)),
         Box::new(enforcers::hostname::HostnameEnforcer::new(&cfg)),
         Box::new(enforcers::ipv6::Ipv6Enforcer::new(&cfg)),
-        Box::new(enforcers::firewall::FirewallEnforcer::new(&cfg)),
-        Box::new(enforcers::sandbox::SandboxEnforcer),
+        Box::new(firewall),
+        Box::new(enforcers::sandbox::SandboxEnforcer::new()),
     ]);
 
     let shared: SharedState = Arc::new(tokio::sync::RwLock::new(ArkadState::default()));
@@ -58,6 +62,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?
         .build()
         .await?;
+
+    // Check the firewall when firewalld reports a change (the full check also runs every 10 minutes).
+    firewalld_watch::spawn(enforcers.clone(), shared.clone(), enforcement_lock.clone(), firewall_changed, firewall_watching);
 
     // Notify systemd we're ready. unset_env must stay false — unsetting
     // NOTIFY_SOCKET here would silence every later watchdog keepalive and

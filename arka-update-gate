@@ -1,0 +1,96 @@
+#!/bin/sh
+# ArkaOS: decide whether the background update download may run now.
+#   arka-update-gate check   exit 0 = run; exit 1 = skip (systemd ExecCondition: a clean skip)
+#   arka-update-gate stamp   record "the last update download succeeded just now"
+# Runs on AC power and on an unmetered network: always. On battery, or on a metered network:
+# only when the last successful download is more than 3 days old (or never recorded).
+# Anything this script cannot tell (no battery, no NetworkManager, no default route, no
+# or odd stamp, clock earlier than the stamp) counts as "allowed": it never blocks updates
+# for a reason it cannot show.
+# Test overrides (env): ARKA_GATE_PS, ARKA_GATE_ROUTE, ARKA_GATE_NMCLI, ARKA_GATE_STAMP,
+# ARKA_GATE_DATE.
+PS=${ARKA_GATE_PS:-/sys/class/power_supply}
+ROUTE=${ARKA_GATE_ROUTE:-/proc/net/route}
+NMCLI=${ARKA_GATE_NMCLI:-nmcli}
+STAMP=${ARKA_GATE_STAMP:-/var/lib/arkaos-update/last-success}
+DATE=${ARKA_GATE_DATE:-date}
+MAX_AGE=259200 # 3 days
+
+now() { "$DATE" +%s 2>/dev/null; }
+
+# Prints "battery" only when a battery exists and no mains/USB supply reports online.
+on_battery() {
+    have_battery=no
+    for d in "$PS"/*; do
+        [ -r "$d/type" ] || continue
+        read -r t < "$d/type" || continue
+        case "$t" in
+        Battery) have_battery=yes ;;
+        Mains | USB*)
+            if [ -r "$d/online" ]; then
+                read -r o < "$d/online" || o=
+                [ "$o" = 1 ] && return 1
+            fi
+            ;;
+        esac
+    done
+    [ "$have_battery" = yes ]
+}
+
+# The device of the default route with the lowest metric, from /proc/net/route.
+primary_device() {
+    [ -r "$ROUTE" ] || return 1
+    best=
+    bestm=
+    # Iface Destination Gateway Flags RefCnt Use Metric ...
+    while read -r iface dest _ _ _ _ metric _; do
+        [ "$dest" = 00000000 ] || continue
+        case "$metric" in '' | *[!0-9]*) continue ;; esac
+        if [ -z "$bestm" ] || [ "$metric" -lt "$bestm" ]; then
+            best=$iface
+            bestm=$metric
+        fi
+    done < "$ROUTE"
+    [ -n "$best" ] && printf '%s\n' "$best"
+}
+
+# NetworkManager's resolved value: yes, no, unknown, "yes (guessed)", "no (guessed)".
+is_metered() {
+    dev=$(primary_device) || return 1
+    val=$("$NMCLI" -t -g GENERAL.METERED dev show "$dev" 2>/dev/null) || return 1
+    case "$val" in
+    yes* | guess-yes*) return 0 ;;
+    esac
+    return 1
+}
+
+stale() {
+    [ -r "$STAMP" ] || return 0
+    read -r last < "$STAMP" || return 0
+    case "$last" in '' | *[!0-9]*) return 0 ;; esac
+    n=$(now)
+    case "$n" in '' | *[!0-9]*) return 0 ;; esac
+    [ "$n" -lt "$last" ] && return 0
+    [ $((n - last)) -gt "$MAX_AGE" ]
+}
+
+case "$1" in
+check)
+    if { on_battery || is_metered; } && ! stale; then
+        echo "arka-update-gate: on battery or a metered network, last update download is under 3 days old; skipping this run"
+        exit 1
+    fi
+    exit 0
+    ;;
+stamp)
+    n=$(now)
+    case "$n" in '' | *[!0-9]*) exit 0 ;; esac
+    mkdir -p "$(dirname "$STAMP")" 2>/dev/null
+    printf '%s\n' "$n" > "$STAMP.new" && mv -f "$STAMP.new" "$STAMP"
+    exit 0
+    ;;
+*)
+    echo "usage: arka-update-gate check|stamp" >&2
+    exit 2
+    ;;
+esac

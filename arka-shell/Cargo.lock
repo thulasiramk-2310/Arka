@@ -83,6 +83,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "arka-meeting"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "arka-oobe"
 version = "0.1.0"
 dependencies = [
@@ -98,6 +109,18 @@ dependencies = [
  "arka-shell-common",
  "gtk4",
  "libadwaita",
+]
+
+[[package]]
+name = "arka-priority"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "libc",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -140,6 +163,7 @@ dependencies = [
  "arka-update",
  "gtk4",
  "libadwaita",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,7 +1,61 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f59a3c"/><stop offset="1" stop-color="#d9680f"/></linearGradient></defs>
-<rect x="4" y="5.5" width="56" height="56" rx="13" fill="#000" opacity=".16"/>
-<rect x="4" y="4" width="56" height="56" rx="13" fill="url(#g)"/>
-<rect x="4.5" y="4.5" width="55" height="55" rx="12.5" fill="none" stroke="#fff" stroke-opacity=".18"/>
-<rect x="17" y="17" width="13" height="13" rx="3.5" fill="#ffffff"/><rect x="34" y="17" width="13" height="13" rx="3.5" fill="#ffffff"/><rect x="17" y="34" width="13" height="13" rx="3.5" fill="#ffffff"/><rect x="34" y="34" width="13" height="13" rx="3.5" fill="#fde3c8"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">App Library</title>
+  <defs>
+    <linearGradient id="inside" x1="64" y1="19" x2="64" y2="35" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#003e2d"/>
+      <stop offset="1" stop-color="#007253"/>
+    </linearGradient>
+    <linearGradient id="loop" x1="40" y1="35" x2="84" y2="4" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#008360"/>
+      <stop offset=".24" stop-color="#00bb83"/>
+      <stop offset=".46" stop-color="#4be5ad"/>
+      <stop offset=".69" stop-color="#00ae79"/>
+      <stop offset="1" stop-color="#006349"/>
+    </linearGradient>
+    <linearGradient id="body" x1="24" y1="32" x2="98" y2="117" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#00c681"/>
+      <stop offset=".28" stop-color="#008660"/>
+      <stop offset=".64" stop-color="#005954"/>
+      <stop offset="1" stop-color="#039577"/>
+    </linearGradient>
+    <radialGradient id="depth" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(69 75) rotate(-26) scale(62 42)">
+      <stop stop-color="#003931" stop-opacity=".88"/>
+      <stop offset=".48" stop-color="#003731" stop-opacity=".53"/>
+      <stop offset="1" stop-color="#003731" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="lower" gradientUnits="userSpaceOnUse" x1="78" y1="99" x2="83" y2="124">
+      <stop stop-color="#098476"/>
+      <stop offset="1" stop-color="#004c52"/>
+    </linearGradient>
+    <linearGradient id="ribbon" gradientUnits="userSpaceOnUse" x1="16" y1="113" x2="115" y2="90">
+      <stop stop-color="#008866"/>
+      <stop offset=".4" stop-color="#00b689"/>
+      <stop offset=".68" stop-color="#adffda"/>
+      <stop offset=".85" stop-color="#77eeba"/>
+      <stop offset="1" stop-color="#38c89c"/>
+    </linearGradient>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="47" y1="116" x2="43" y2="106">
+      <stop stop-color="#4df2be"/>
+      <stop offset=".24" stop-color="#00a583"/>
+      <stop offset="1" stop-color="#44e4a8"/>
+    </linearGradient>
+    <path id="bag" d="M30 34H98C104.6 34 108 38 108.8 44.8L116.8 108C117.75 115.8 113.6 121 106 121H22C14.4 121 10.25 115.8 11.2 108L19.2 44.8C20 38 23.4 34 30 34Z"/>
+  </defs>
+  <g id="handle">
+    <path fill="url(#inside)" d="M36 35C36 25 48 12 64 12S92 25 92 35H80C80 24 73.8 15.6 64 15.6S48 24 48 35Z"/>
+    <path fill="url(#loop)" d="M36 34C38.6 18.3 49.6 7 64 7S89.4 18.3 92 34C88.9 23.1 76.2 15.8 64 15.8S39.1 23.1 36 34Z"/>
+  </g>
+  <use href="#bag" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#bag" fill="url(#body)"/>
+  <use href="#bag" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#bag" fill="url(#depth)"/>
+  <g id="wave">
+    <path fill="url(#lower)" d="M22 121C51 115 93 91 115.66 99L116.8 108C117.75 115.8 113.6 121 106 121Z"/>
+    <path fill="url(#ribbon)" d="M12.21 100C33 105.4 48 112 78 100C89 94.1 102 87 113.89 85L115.66 99C86 93 51 121 22 121C14.4 121 10.25 115.8 11.2 108Z"/>
+    <path fill="url(#fold)" opacity=".8" d="M12.21 100C33 105.4 48 112 78 100C59 110.2 41 121 22 121C14.4 121 10.25 115.8 11.2 108Z"/>
+  </g>
+  <g id="apps" fill="#fbfdfc">
+    <rect x="42" y="50" width="19" height="19" rx="4.1"/>
+    <rect x="67.5" y="48.5" width="18" height="18" rx="3.7" transform="rotate(45 76.5 57.5)"/>
+    <rect x="42" y="73" width="19" height="19" rx="4.1"/>
+    <rect x="67" y="73" width="19" height="19" rx="4.1"/>
+  </g>
 </svg>
