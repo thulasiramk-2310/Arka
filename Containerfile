@@ -670,7 +670,7 @@ RUN printf '[General]\nPrepend=%s\nIgnoreDefaults=true\n' \
 COPY panels/arka-panels /usr/libexec/arka-panels
 COPY panels/arka-panels.service /usr/lib/systemd/user/arka-panels.service
 COPY panels/kwin /usr/share/kwin/scripts/arka-panels
-RUN chmod 755 /usr/libexec/arka-panels && systemctl --global enable arka-panels.service arka-priority.service
+RUN chmod 755 /usr/libexec/arka-panels && systemctl --global enable arka-panels.service
 
 # KDE Connect is off by default: while it runs, it makes the computer visible
 # to phones and computers on the same network. Opening the KDE Connect app
@@ -818,7 +818,7 @@ RUN test ! -e /etc/xdg/mimeapps.list && printf '%s\n' '[Default Applications]' '
 # Flathub's remote list is shipped in the image, pinned by sha256 (flathub/), and added to each
 # account's Flatpak remotes at first login by the user unit enabled here. Works offline.
 RUN cd /usr/share/arkaos && sha256sum -c flathub.sha256 && \
-    systemctl --global enable arka-flathub.service
+    systemctl --global enable arka-flathub.service arka-priority.service
 # Session lock screen (Meta+L): the ArkaOS clock placement. The script stops the build if Plasma's file changed.
 COPY lockscreen/arka-lockscreen-patch.py /tmp/arka-lockscreen-patch.py
 RUN python3 /tmp/arka-lockscreen-patch.py && rm /tmp/arka-lockscreen-patch.py
