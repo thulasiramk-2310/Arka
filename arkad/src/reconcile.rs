@@ -22,8 +22,13 @@ fn drifted() -> &'static Mutex<HashSet<&'static str>> {
 /// Called under one shared mutex by the periodic loop and the D-Bus method.
 /// Every failed control is retried, regardless of the aggregate score.
 pub async fn reconcile(enforcers: &[Box<dyn AsyncEnforcer>], state: &SharedState, force: bool) -> Vec<String> {
+    reconcile_only(enforcers, state, force, None).await
+}
+
+/// The same, for one control by name (None = all).
+pub async fn reconcile_only(enforcers: &[Box<dyn AsyncEnforcer>], state: &SharedState, force: bool, only: Option<&str>) -> Vec<String> {
     let mut failed = Vec::new();
-    for e in enforcers {
+    for e in enforcers.iter().filter(|e| only.is_none_or(|n| e.name() == n)) {
         let was_healthy = state.read().await.control_healthy(e.name());
         observe(e.as_ref(), state).await;
         let healthy = state.read().await.control_healthy(e.name());
