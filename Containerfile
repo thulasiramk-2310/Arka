@@ -324,6 +324,15 @@ RUN mkdir -p /etc/skel/.config/mako /etc/skel/Pictures && \
 RUN ln -sf /usr/share/zoneinfo/Asia/Kolkata /etc/localtime && \
     echo "Asia/Kolkata" > /etc/timezone
 
+# Updates: keep systemd's ESP automount off /boot. On ostree 2026.4 + systemd 259 the
+# gpt-auto generator stacks an autofs on ostree's /boot bind mount, and
+# ostree-finalize-staged then fails at reboot ("Remounting /boot read-write: Invalid
+# argument"), so the update is not applied (bootc-dev/bootc#2402, #2772; fixed in
+# ostree 2026.7). root= is always on the command line, so the generator has nothing
+# else to do here. Seen and fixed in a VM 2026-12-18. Drop once ostree >= 2026.7.
+RUN mkdir -p /etc/systemd/system-generators && \
+    ln -sf /dev/null /etc/systemd/system-generators/systemd-gpt-auto-generator
+
 # Silence console: kernel printk level=1 (EMERG+ALERT only) + no systemd status lines
 RUN mkdir -p /etc/sysctl.d /etc/systemd/system.conf.d && \
     printf 'kernel.printk = 1 4 1 7\n' \
