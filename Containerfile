@@ -344,9 +344,7 @@ RUN mkdir -p /etc/sysctl.d /etc/systemd/system.conf.d && \
 COPY arkaos-firstboot         /usr/libexec/arkaos-firstboot
 COPY arkaos-firstboot.service /usr/lib/systemd/system/arkaos-firstboot.service
 COPY arkaos-settings          /usr/bin/arkaos-settings
-RUN chmod 755 /usr/libexec/arkaos-firstboot /usr/bin/arkaos-settings && \
-    echo '%wheel ALL=(ALL) NOPASSWD: /usr/bin/arkaos-settings' \
-      > /etc/sudoers.d/99-arkaos-settings
+RUN chmod 755 /usr/libexec/arkaos-firstboot /usr/bin/arkaos-settings
 
 # First boot must land on the CONSOLE (multi-user.target) so the first-run flow
 # runs and creates the account BEFORE any display manager. The wizard then flips
