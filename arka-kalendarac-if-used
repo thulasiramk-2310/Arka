@@ -1,0 +1,15 @@
+#!/bin/sh
+# arka-kalendarac-if-used — login-time starter for the calendar reminder daemon.
+# Fedora's /etc/xdg/autostart/org.kde.kalendarac.desktop starts kalendarac for everyone,
+# and kalendarac starts Akonadi and its MariaDB server (about 260 MiB, measured on Nizho) even if the person
+# never opened KMail, KOrganizer or Kontact. The image rewrites that entry's Exec= to run
+# this script instead. It starts kalendarac only when one of those apps has been used,
+# which shows as its settings file in the user's config directory. KOrganizer and Kontact
+# also start kalendarac themselves when opened, so a first-time user still gets reminders.
+cfg=${XDG_CONFIG_HOME:-$HOME/.config}
+for f in korganizerrc kmail2rc kontactrc; do
+    if [ -e "$cfg/$f" ]; then
+        exec kalendarac "$@"
+    fi
+done
+exit 0
