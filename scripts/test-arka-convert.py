@@ -484,6 +484,47 @@ class ArkaConvertTest(unittest.TestCase):
             shutil.rmtree(folder, ignore_errors=True)
             shutil.rmtree(outside, ignore_errors=True)
 
+    def test_sandbox_cannot_reach_the_system_bus_or_the_x_sockets(self):
+        if not shutil.which("bwrap"):
+            msg = "bubblewrap is not installed"
+            if os.environ.get("CI"):
+                self.fail(msg)
+            self.skipTest(msg)
+        mod = load_script()
+        scratch = self.dir / "scratch"
+        scratch.mkdir()
+        probe = ["sh", "-c", "test ! -e /run/dbus/system_bus_socket && test ! -e /tmp/.X11-unix"]
+        done = subprocess.run(mod.boxed(scratch, probe), capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_an_input_under_run_media_is_still_readable(self):
+        if not shutil.which("bwrap"):
+            msg = "bubblewrap is not installed"
+            if os.environ.get("CI"):
+                self.fail(msg)
+            self.skipTest(msg)
+        mod = load_script()
+        media = Path("/run/media")
+        if not media.is_dir() or not os.access(media, os.R_OK | os.X_OK):
+            self.skipTest("no /run/media on this machine")
+        mounts = [m for m in media.glob("*/*") if m.is_dir() and os.access(m, os.W_OK)]
+        if not mounts:
+            self.skipTest("no writable mounted drive under /run/media")
+        folder = Path(tempfile.mkdtemp(prefix="arka-sandbox-test-", dir=mounts[0]))
+        try:
+            (folder / "input.txt").write_text("the input\n")
+            (folder / "secret.txt").write_text("not named\n")
+            scratch = folder / ".arka-convert-x"
+            scratch.mkdir()
+            ok = subprocess.run(mod.boxed(scratch, ["cat", str(folder / "input.txt")]),
+                                capture_output=True, text=True)
+            self.assertEqual((ok.returncode, ok.stdout), (0, "the input\n"), ok.stderr)
+            gone = subprocess.run(mod.boxed(scratch, ["sh", "-c", f"cat '{folder / 'secret.txt'}'"]),
+                                  capture_output=True, text=True)
+            self.assertNotEqual(gone.returncode, 0)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
     def test_files_named_in_a_command_are_the_only_ones_added_back(self):
         mod = load_script()
         scratch = self.dir / "scratch"
