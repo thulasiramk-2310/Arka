@@ -751,6 +751,11 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     # systemd-ssh-generator serves without sshd.service.
     printf 'disable sshd.service\ndisable sshd.socket\n' > /usr/lib/systemd/system-preset/10-arka-no-sshd.preset && \
     systemctl disable sshd.service sshd.socket && \
+    # No weekly Fedora install count (decided 2026-12-18): rpm-ostree-countme.timer sends one Fedora
+    # mirror request a week carrying a rough install-age number. Updates come from our signed image.
+    test -f /usr/lib/systemd/system/rpm-ostree-countme.timer && \
+    printf 'disable rpm-ostree-countme.timer\n' > /usr/lib/systemd/system-preset/10-arka-no-countme.preset && \
+    systemctl disable rpm-ostree-countme.timer && \
     # No mDNS announcements until the user turns them on in Settings (decided 2026-11-29): avahi would
     # otherwise tell every network this computer's name. The firewall zone already rejects inbound mDNS.
     test -f /usr/lib/systemd/system/avahi-daemon.service && \
