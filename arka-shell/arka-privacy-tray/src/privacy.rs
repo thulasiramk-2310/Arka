@@ -97,6 +97,9 @@ impl Enforcement {
                     DNS_UNREACHABLE_TEXT.into()
                 } else if self.dns_offline {
                     DNS_OFFLINE_TEXT.into()
+                } else if self.dns_detail == "Unknown" {
+                    // arkad's own token for "could not read it"; shown to people as Unavailable.
+                    "Unavailable".into()
                 } else {
                     self.dns_detail.clone()
                 },

@@ -240,8 +240,8 @@ if [[ $COLS -ge 80 ]]; then
         "   ${D}What makes ArkaOS different from other Linux distros:${E}" \
         "" \
         "   ${G}*${E} ${B}Immutable rootfs${E}" \
-        "     ${D}System files are read-only at runtime. Malware cannot${E}" \
-        "     ${D}silently modify the OS between reboots.${E}" \
+        "     ${D}System programs (/usr) are read-only while it runs.${E}" \
+        "     ${D}Changes to them arrive as a new version you can go back from.${E}" \
         "" \
         "   ${G}*${E} ${B}Encrypted DNS${E}" \
         "     ${D}DNS lookups go over TLS to Quad9 (9.9.9.9:853), except${E}" \
@@ -254,8 +254,8 @@ if [[ $COLS -ge 80 ]]; then
         "     ${D}Networks with different names see different addresses.${E}" \
         "" \
         "   ${G}*${E} ${B}Browser sandbox${E}" \
-        "     ${D}Firefox runs isolated. It cannot read your home folder,${E}" \
-        "     ${D}Wi-Fi passwords, or system configuration files.${E}"
+        "     ${D}Firefox runs in a sandbox. Of your files it sees only Downloads,${E}" \
+        "     ${D}its own folder and files you pick. It can't read Wi-Fi passwords.${E}"
 else
     draw_narrow "CONFIGURING" "" "   Setting up your account..." ""
 fi
