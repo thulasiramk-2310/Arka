@@ -329,8 +329,8 @@ Record cold boot time, time to usable desktop, idle RSS, swap usage, memory
 pressure, UI stalls and workload completion. Repeat with software graphics and
 representative Intel, AMD and NVIDIA hardware before claiming support.
 
-The recipe includes [Fedora zram defaults](https://fedoraproject.org/wiki/Changes/SwapOnZRAM)
-and disables optional wobbly/magic-lamp effects and file indexing for new users.
+The recipe sets zram to 1.5× memory up to 6 GB (never less than Fedora's size), compressed with zstd
+([Fedora's zram default](https://fedoraproject.org/wiki/Changes/SwapOnZRAM) is the floor), and disables optional wobbly/magic-lamp effects and file indexing for new users.
 Those defaults reduce avoidable work; they are not performance measurements.
 Users can enable effects and indexing in Plasma settings.
 

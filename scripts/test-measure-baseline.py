@@ -289,6 +289,18 @@ class Window(unittest.TestCase):
         self.assertIn("is-active --quiet rpm-ostreed", calls)
         self.assertNotIn("rpm-ostree status", calls)
 
+    def test_share_masks_device_battery_names(self):
+        t = self.t
+        for n in ("BAT0", "hid-aa:bb:cc:dd:ee:ff-battery"):
+            put(t.sys, "class/power_supply/%s/type" % n, "Battery\n")
+            put(t.sys, "class/power_supply/%s/status" % n, "Discharging\n")
+            put(t.sys, "class/power_supply/%s/energy_now" % n, "1000\n")
+        out = t.run("0", share=True).stdout
+        self.assertNotIn("aa:bb:cc", out)
+        self.assertIn("DEVICE: 1000 uWh now", out)
+        self.assertIn("BAT0: 1000 uWh now", out)
+        self.assertIn("aa:bb:cc:dd:ee:ff", t.run("0").stdout)
+
     def test_share_needs_window(self):
         r = subprocess.run(["bash", SCRIPT, "--share"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)

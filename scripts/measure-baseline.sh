@@ -19,9 +19,8 @@
 # offer say "not available". Roots for tests: ARKA_MEASURE_PROC (default /proc) and
 # ARKA_MEASURE_SYS (default /sys). It needs python3, reads only, and starts no units.
 #
-# --share makes the report fit to send to someone else: process names (comm) only, never command
-# lines; the user name and UID become USER and UID, the host name becomes HOST, and the part of a
-# unit name after "@" (a network or device name) becomes INSTANCE. The image digest stays.
+# --share masks the user name and UID, the host name, unit instance names and device battery
+# names. Process and app names stay (comm only, never command lines). The image digest stays.
 # The image reference comes from "rpm-ostree status", and only when rpm-ostreed is already
 # running; otherwise the report says "image: not read (would start a service)".
 
@@ -39,7 +38,7 @@ while [ $# -gt 0 ]; do
         --note) NOTE=${2:-}; shift 2 ;;
         --window) WINDOW=${2:-}; HAVE_WINDOW=1; shift 2 ;;
         --share) SHARE=1; shift ;;
-        -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -360,11 +359,17 @@ def rapl():
 def batteries():
     out = {}
     base = os.path.join(SYS, "class", "power_supply")
+    devices = 0
     for path in sorted(glob.glob(os.path.join(base, "*"))):
         if (read(os.path.join(path, "type")) or "").strip() != "Battery":
             continue
-        out[os.path.basename(path)] = (num(os.path.join(path, "energy_now")),
-                                      (read(os.path.join(path, "status")) or "").strip())
+        name = os.path.basename(path)
+        if SHARE and not name.startswith(("BAT", "CMB")):
+            # a Bluetooth keyboard or mouse battery is named after the device's MAC address
+            devices += 1
+            name = "DEVICE" if devices == 1 else "DEVICE %d" % devices
+        out[name] = (num(os.path.join(path, "energy_now")),
+                     (read(os.path.join(path, "status")) or "").strip())
     return out
 
 

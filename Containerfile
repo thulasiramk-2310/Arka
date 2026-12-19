@@ -821,12 +821,12 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
     dnf install --setopt=keepcache=True --setopt=install_weak_deps=False -y -q distrobox
 # Remove PackageKit-command-not-found: PackageKit never runs on an image-based system, so every
-# mistyped command in a terminal printed a "PackageKit unit failed" error.
+# mistyped command in a terminal printed a "PackageKit unit failed" error (seen on Nizho).
 RUN pkcnf=$(rpm -q --qf '%{NAME}\n' PackageKit-command-not-found | grep -v ' ') ; \
     { [ -z "$pkcnf" ] || dnf remove -y -q $pkcnf; } && \
     ! rpm -q PackageKit-command-not-found >/dev/null
 # Remove abrt, Fedora's crash reporter. It runs several services at every boot and a tray applet at every
-# sign-in, and collects crashes to report them to Fedora. systemd-coredump keeps the dumps
+# sign-in, and collects crashes so they can be reported to Fedora. systemd-coredump keeps the dumps
 # and DrKonqi still shows the crash dialog; it sends a report to KDE only if the user chooses to. The SELinux
 # alert tray stays, and gdb stays for DrKonqi's backtraces (abrt pulled it in, so it is marked first;
 # a Fedora release that no longer pulls in abrt or gdb gets gdb installed here, and nothing to remove).

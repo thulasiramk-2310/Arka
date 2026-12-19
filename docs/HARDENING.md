@@ -88,7 +88,7 @@ transactional first-run flow remains future work.
   generate the initramfs after the final kernel is in place. Fedora 44 is the candidate build
   baseline. See [the migration and hardware gates](RELEASE-VALIDATION.md).
 - New-user defaults turn off optional heavy window effects and file indexing.
-  The image includes Fedora's zram defaults. Core desktop and privacy services
+  zram is 1.5× memory up to 6 GB (never less than Fedora's size), compressed with zstd. Core desktop and privacy services
   do not require an AI model, GPU inference or a network connection to a model.
 
 ## Remaining release gates
