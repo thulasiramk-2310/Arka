@@ -24,12 +24,18 @@ if [ -r "$auto" ]; then
     command=
     [ -n "$session" ] && [ -r "$file" ] &&
         command=$(sed -n '/^\[Desktop Entry\]/,/^\[/s/^Exec=//p' "$file" | head -n 1 | sed 's/ %[a-zA-Z]//g')
-    # only a real account and a command that needs no quoting in TOML
-    if [ -n "$user" ] && [ -n "$command" ] && getent passwd "$user" >/dev/null &&
-        ! printf '%s%s' "$user" "$command" | grep -q '["\\]'; then
+    # only a real, non-root account with a normal user id (1000 to 65533, so not nobody) and a command that
+    # needs no quoting in TOML
+    uid=
+    [ -n "$user" ] && uid=$(getent passwd "$user" | cut -d: -f3)
+    case "$uid" in
+        ''|*[!0-9]*) uid= ;;
+    esac
+    if [ -n "$user" ] && [ "$user" != root ] && [ -n "$uid" ] && [ "$uid" -ge 1000 ] && [ "$uid" -lt 65534 ] &&
+        [ -n "$command" ] && ! printf '%s%s' "$user" "$command" | grep -q '["\\]'; then
         printf '\n[initial_session]\ncommand = "%s"\nuser = "%s"\n' "$command" "$user" >> "$new"
     else
-        echo "arka-greetd-config: automatic sign-in in $auto is not usable; showing the sign-in screen" >&2
+        echo "arka-greetd-config: automatic sign-in in $auto is not usable (needs an existing account that is not root and has user id from 1000 to 65533, and a session command); showing the sign-in screen" >&2
     fi
 fi
 mv "$new" "$out/arka.toml"
