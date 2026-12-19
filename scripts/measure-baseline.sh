@@ -2,7 +2,7 @@
 # ArkaOS: print one JSON record of boot time, idle memory and what runs, on a booted ArkaOS.
 #
 #   scripts/measure-baseline.sh [--idle SECONDS] [--note TEXT] > baseline.json
-#   scripts/measure-baseline.sh --window SECONDS
+#   scripts/measure-baseline.sh --window SECONDS [--share]
 #
 # Run it as the signed-in user, in the Plasma session, right after login. It waits SECONDS
 # (default 60) so the desktop settles, then reads. It only reads: it changes no setting, starts
@@ -11,9 +11,19 @@
 #
 # --window SECONDS prints a plain text report of what the system did over that time instead:
 # process starts, CPU time per systemd unit, wakeups per process, memory per process, pressure,
-# zram, swap and page faults, RAPL energy and battery energy. Values that the machine does not
+# zram, swap and page faults, RAPL energy and battery energy. It also prints memory per cgroup
+# (memory.current, anon, file, shmem, kernel, swap, PSS and USS), rolled up by system unit,
+# init.scope, user@UID.service slice and session scope, and wakeups (nr_wakeups where the kernel
+# offers it, interrupts, share of idle time in the deepest cpuidle state). PSS of a process the
+# user may not read says "not readable"; run as root for all. Values that the machine does not
 # offer say "not available". Roots for tests: ARKA_MEASURE_PROC (default /proc) and
 # ARKA_MEASURE_SYS (default /sys). It needs python3, reads only, and starts no units.
+#
+# --share makes the report fit to send to someone else: process names (comm) only, never command
+# lines; the user name and UID become USER and UID, the host name becomes HOST, and the part of a
+# unit name after "@" (a network or device name) becomes INSTANCE. The image digest stays.
+# The image reference comes from "rpm-ostree status", and only when rpm-ostreed is already
+# running; otherwise the report says "image: not read (would start a service)".
 
 set -u
 export LC_ALL=C
@@ -22,29 +32,38 @@ IDLE=60
 NOTE=""
 WINDOW=""
 HAVE_WINDOW=0
+SHARE=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --idle) IDLE=${2:-}; shift 2 ;;
         --note) NOTE=${2:-}; shift 2 ;;
         --window) WINDOW=${2:-}; HAVE_WINDOW=1; shift 2 ;;
-        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+        --share) SHARE=1; shift ;;
+        -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
 case "$IDLE" in ''|*[!0-9]*) echo "--idle needs a whole number of seconds" >&2; exit 2 ;; esac
+if [ "$SHARE" = 1 ] && [ "$HAVE_WINDOW" = 0 ]; then echo "--share goes with --window" >&2; exit 2; fi
 
 if [ "$HAVE_WINDOW" = 1 ]; then
     case "$WINDOW" in *[!0-9.]*|*.*.*|.|'') echo "--window needs a number of seconds" >&2; exit 2 ;; esac
     command -v python3 >/dev/null 2>&1 || { echo "--window needs python3" >&2; exit 1; }
-    exec python3 -I - "$WINDOW" <<'PY'
+    exec python3 -I - "$WINDOW" "$SHARE" <<'PY'
 import glob
 import os
+import pwd
+import re
+import socket
+import subprocess
 import sys
 import time
 
 PROC = os.environ.get("ARKA_MEASURE_PROC", "/proc")
 SYS = os.environ.get("ARKA_MEASURE_SYS", "/sys")
 NA = "not available"
+NOREAD = "not readable"
+SHARE = sys.argv[2] == "1"
 WATCHED = ["DiscoverNotifie", "xembedsniproxy", "gmenudbusmenupr", "arka-wheel",
            "arka-privacy-do", "arka-privacy-tr", "crystal-dock"]
 
@@ -109,7 +128,180 @@ def process_info(pid):
     rollup = read(os.path.join(base, "smaps_rollup"))
     if rollup is not None:
         pss = keyed(rollup).get("Pss")
-    return {"name": name, "wake": wake if seen else None, "pss": pss}
+    return {"name": name, "wake": wake if seen else None, "pss": pss, "nrw": nr_wakeups(base)}
+
+
+def nr_wakeups(base):
+    # /proc/PID/sched has nr_wakeups only when the kernel counts scheduler statistics.
+    total = 0
+    seen = False
+    files = glob.glob(os.path.join(base, "task", "*", "sched")) or [os.path.join(base, "sched")]
+    for path in files:
+        for line in (read(path) or "").splitlines():
+            key, _, val = line.partition(":")
+            if key.strip().split(".")[-1] == "nr_wakeups":
+                try:
+                    total += int(val.split()[0])
+                    seen = True
+                except (ValueError, IndexError):
+                    pass
+    return total if seen else None
+
+
+def read_state(path):
+    # (text, state): state is "ok", "gone" (no such file) or "denied" (any other refusal).
+    try:
+        with open(path, "r", errors="replace") as f:
+            return f.read(), "ok"
+    except FileNotFoundError:
+        return None, "gone"
+    except OSError:
+        return None, "denied"
+
+
+def group_of(rel):
+    parts = [p for p in rel.split("/") if p and p != "."]
+    if not parts:
+        return "root cgroup (kernel threads)"
+    if parts[0] == "init.scope":
+        return "init.scope"
+    if parts[0] == "system.slice":
+        for p in parts[1:]:
+            if p.endswith((".service", ".scope")):
+                return "system.slice: " + p
+        return "system.slice: (itself)"
+    if parts[0] == "user.slice":
+        for i, p in enumerate(parts):
+            if re.fullmatch(r"session-[^/]+\.scope", p):
+                return p
+            if re.fullmatch(r"user@[^/]+\.service", p):
+                sub = parts[i + 1] if i + 1 < len(parts) else ""
+                if sub in ("session.slice", "app.slice", "background.slice"):
+                    return "%s: %s" % (p, sub)
+                return "%s: other" % p
+        return "user.slice: other"
+    return "other: " + parts[0]
+
+
+def cgroup_mem():
+    # One row per cgroup that has processes of its own.
+    root = os.path.join(SYS, "fs", "cgroup")
+    rows = []
+    for dirpath, dirs, files in os.walk(root):
+        dirs.sort()
+        if "cgroup.procs" not in files:
+            continue
+        pids_in = [p for p in (read(os.path.join(dirpath, "cgroup.procs")) or "").split() if p.isdigit()]
+        if not pids_in:
+            continue
+        stat = keyed(read(os.path.join(dirpath, "memory.stat")))
+        pss = uss = 0
+        readable = unread = 0
+        for pid in pids_in:
+            text, state = read_state(os.path.join(PROC, pid, "smaps_rollup"))
+            if state == "gone":
+                continue
+            if state == "denied":
+                unread += 1
+                continue
+            k = keyed(text)
+            if "Pss" not in k:
+                continue
+            readable += 1
+            pss += k["Pss"]
+            uss += k.get("Private_Clean", 0) + k.get("Private_Dirty", 0)
+        rel = os.path.relpath(dirpath, root)
+        rows.append({
+            "path": rel, "group": group_of(rel), "procs": len(pids_in),
+            "cur": num(os.path.join(dirpath, "memory.current")),
+            "anon": stat.get("anon"), "file": stat.get("file"),
+            "shmem": stat.get("shmem"), "kernel": stat.get("kernel"),
+            "swap": num(os.path.join(dirpath, "memory.swap.current")),
+            "pss": pss, "uss": uss, "readable": readable, "unread": unread,
+        })
+    return rows
+
+
+def interrupts():
+    text = read(os.path.join(PROC, "interrupts"))
+    if text is None:
+        return None
+    total = 0
+    for line in text.splitlines()[1:]:
+        parts = line.split()
+        if not parts or not parts[0].endswith(":"):
+            continue
+        for tok in parts[1:]:
+            if not tok.isdigit():
+                break
+            total += int(tok)
+    return total
+
+
+def cpuidle():
+    out = {}
+    base = os.path.join(SYS, "devices", "system", "cpu")
+    for cpu in sorted(glob.glob(os.path.join(base, "cpu[0-9]*")), key=lambda p: int(re.sub(r"\D", "", os.path.basename(p)) or 0)):
+        states = {}
+        for sd in glob.glob(os.path.join(cpu, "cpuidle", "state[0-9]*")):
+            idx = int(os.path.basename(sd)[5:])
+            t = num(os.path.join(sd, "time"))
+            if t is not None:
+                states[idx] = ((read(os.path.join(sd, "name")) or "").strip() or "state%d" % idx, t)
+        if states:
+            out[os.path.basename(cpu)] = states
+    return out
+
+
+def image_ref():
+    # The digest comes from rpm-ostree, which answers over D-Bus and would start rpm-ostreed if it
+    # were stopped. So it is read only when that service is already running; otherwise it is not read.
+    forced = os.environ.get("ARKA_MEASURE_IMAGE")
+    if forced is not None:
+        return forced or NA
+    try:
+        active = subprocess.run(["systemctl", "is-active", "--quiet", "rpm-ostreed"],
+                                capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return NA
+    if not active:
+        return "not read (would start a service)"
+    try:
+        import json
+        r = subprocess.run(["rpm-ostree", "status", "--json"], capture_output=True, text=True, timeout=20)
+        for d in json.loads(r.stdout).get("deployments", []):
+            if d.get("booted"):
+                return "%s %s" % (d.get("container-image-reference", ""),
+                                  d.get("container-image-reference-digest", ""))
+    except Exception:
+        pass
+    return NA
+
+
+def kib(v):
+    return NA if v is None else "%d" % (v // 1024)
+
+
+def scrub(text):
+    # --share: user and UID, host name and unit instance names out; the image digest stays.
+    users = {os.environ.get("USER", ""), os.environ.get("LOGNAME", "")}
+    for a, b in re.findall(r"user-(\d+)\.slice|user@(\d+)\.service", text):
+        try:
+            users.add(pwd.getpwuid(int(a or b)).pw_name)
+        except (KeyError, ValueError):
+            pass
+    hosts = set()
+    for h in ((read(os.path.join(PROC, "sys", "kernel", "hostname")) or "").strip(), socket.gethostname()):
+        if h:
+            hosts.add(h)
+            hosts.add(h.split(".")[0])
+    text = re.sub(r"user-\d+\.slice", "user-UID.slice", text)
+    text = re.sub(r"user@\d+\.service", "user@UID.service", text)
+    text = re.sub(r"@(?!UID\.)[^\s/]*?(?=\.(?:service|scope))", "@INSTANCE", text)
+    for name, tag in [(n, "USER") for n in users] + [(n, "HOST") for n in hosts]:
+        if len(name) >= 2 and name != "root":
+            text = re.sub(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(name), tag, text)
+    return text
 
 
 def cgroup_cpu():
@@ -192,6 +384,9 @@ def snapshot():
         "vmstat": keyed(read(os.path.join(PROC, "vmstat"))),
         "rapl": rapl(),
         "battery": batteries(),
+        "mem": cgroup_mem(),
+        "irq": interrupts(),
+        "idle": cpuidle(),
     }
 
 
@@ -205,7 +400,8 @@ def main():
     time.sleep(window)
     last = snapshot()
     secs = last["t"] - first["t"]
-    lines = ["ArkaOS baseline over a window", "window asked: %s s, measured: %.2f s" % (sys.argv[1], secs), ""]
+    lines = ["ArkaOS baseline over a window" + (" (shared: user, host and instance names masked)" if SHARE else ""),
+             "window asked: %s s, measured: %.2f s" % (sys.argv[1], secs), ""]
 
     lines.append("Process starts (forks)")
     lines.append("  " + delta_or_na(first["forks"], last["forks"]))
@@ -253,6 +449,97 @@ def main():
         lines.append("  %10d  %s (pid %s)" % (pss, name, pid))
     if unread:
         lines.append("  (%d processes could not be read)" % unread)
+
+    lines += ["", "Wakeups per process, nr_wakeups from /proc/PID/sched (change in the window, top 20)"]
+    nrows = []
+    for pid, info in last["procs"].items():
+        old = first["procs"].get(pid)
+        if old and old["name"] == info["name"] and info["nrw"] is not None and old["nrw"] is not None:
+            d = info["nrw"] - old["nrw"]
+            if d > 0:
+                nrows.append((d, pid, info["name"]))
+    if not any(i["nrw"] is not None for i in last["procs"].values()):
+        lines.append("  " + NA + " (the kernel counts it only with scheduler statistics on)")
+    elif not nrows:
+        lines.append("  none")
+    for d, pid, name in sorted(nrows, reverse=True)[:20]:
+        lines.append("  %10d  %s (pid %s)" % (d, name, pid))
+
+    lines += ["", "Interrupts, all CPUs (change in /proc/interrupts total in the window)"]
+    if first["irq"] is None or last["irq"] is None:
+        lines.append("  " + NA)
+    else:
+        d = last["irq"] - first["irq"]
+        lines.append("  %d" % d + ("  (%.1f per second)" % (d / secs) if secs >= 1 else ""))
+
+    lines += ["", "Idle time in the deepest cpuidle state (share of idle residency in the window)"]
+    if not last["idle"]:
+        lines.append("  " + NA)
+    shares = []
+    for cpu, states in last["idle"].items():
+        old = first["idle"].get(cpu, {})
+        deep = max(states)
+        total = sum(t - old.get(i, ("", 0))[1] for i, (_n, t) in states.items())
+        dd = states[deep][1] - old.get(deep, ("", 0))[1]
+        if cpu not in first["idle"] or total <= 0:
+            lines.append("  %-6s %-10s no idle time in the window" % (cpu, states[deep][0]))
+            continue
+        shares.append(100.0 * dd / total)
+        lines.append("  %-6s %-10s %5.1f %%" % (cpu, states[deep][0], shares[-1]))
+    if shares:
+        lines.append("  average %.1f %% over %d CPUs" % (sum(shares) / len(shares), len(shares)))
+
+    mem = last["mem"]
+    lines += ["", "Memory per cgroup with processes, KiB at the end (top 40 by memory.current)",
+              "  cur=memory.current; PSS/USS are summed over the processes in cgroup.procs",
+              "  %10s %10s %10s %10s %10s %9s %10s %10s %5s  %s" % (
+                  "cur", "anon", "file", "shmem", "kernel", "swap", "PSS", "USS", "procs", "cgroup")]
+
+    def pss_cell(r, key):
+        if r["readable"] == 0 and r["unread"] > 0:
+            return NOREAD
+        return "%d%s" % (r[key], "*" if r["unread"] else "")
+
+    if not mem:
+        lines.append("  " + NA)
+    for r in sorted(mem, key=lambda r: r["cur"] or 0, reverse=True)[:40]:
+        lines.append("  %10s %10s %10s %10s %10s %9s %10s %10s %5d  %s" % (
+            kib(r["cur"]), kib(r["anon"]), kib(r["file"]), kib(r["shmem"]), kib(r["kernel"]),
+            kib(r["swap"]), pss_cell(r, "pss"), pss_cell(r, "uss"), r["procs"], r["path"]))
+
+    groups = {}
+    for r in mem:
+        g = groups.setdefault(r["group"], {"procs": 0, "pss": 0, "uss": 0, "readable": 0, "unread": 0})
+        g["procs"] += r["procs"]
+        g["pss"] += r["pss"]
+        g["uss"] += r["uss"]
+        g["readable"] += r["readable"]
+        g["unread"] += r["unread"]
+        for k in ("cur", "anon", "file", "shmem", "kernel", "swap"):
+            if r[k] is not None:
+                g[k] = g.get(k, 0) + r[k]
+    lines += ["", "Memory rolled up by group, KiB at the end",
+              "  %10s %10s %10s %10s %10s %9s %10s %10s %5s  %s" % (
+                  "cur", "anon", "file", "shmem", "kernel", "swap", "PSS", "USS", "procs", "group")]
+    if not groups:
+        lines.append("  " + NA)
+    for name, g in sorted(groups.items(), key=lambda kv: kv[1].get("cur", 0), reverse=True):
+        lines.append("  %10s %10s %10s %10s %10s %9s %10s %10s %5d  %s" % (
+            kib(g.get("cur")), kib(g.get("anon")), kib(g.get("file")), kib(g.get("shmem")),
+            kib(g.get("kernel")), kib(g.get("swap")), pss_cell(g, "pss"), pss_cell(g, "uss"),
+            g["procs"], name))
+    if any(g["unread"] for g in groups.values()):
+        lines.append("  * the sum leaves out processes whose smaps_rollup is not readable; run as root for all")
+    tot_pss = sum(g["pss"] for g in groups.values())
+    tot_unread = sum(g["unread"] for g in groups.values())
+    meminfo = keyed(read(os.path.join(PROC, "meminfo")))
+    lines.append("")
+    lines.append("  Summed PSS of readable processes: %d KiB (%d process(es) not readable)" % (tot_pss, tot_unread))
+    if "MemTotal" in meminfo and "MemAvailable" in meminfo:
+        lines.append("  MemTotal - MemAvailable: %d KiB (includes page cache and kernel memory that PSS does not)" % (
+            meminfo["MemTotal"] - meminfo["MemAvailable"]))
+    else:
+        lines.append("  MemTotal - MemAvailable: " + NA)
 
     lines += ["", "Watched programs (all processes of that name, summed)"]
     for key in WATCHED:
@@ -320,7 +607,9 @@ def main():
             lines.append("  %s: %d uWh now, change %s uWh (status %s)" % (
                 name, e1, delta_or_na(e0, e1), status or "unknown"))
 
-    print("\n".join(lines))
+    lines.insert(2, "image: " + image_ref())
+    text = "\n".join(lines)
+    print(scrub(text) if SHARE else text)
 
 
 main()
