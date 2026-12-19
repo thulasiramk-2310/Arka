@@ -320,7 +320,7 @@ def sandbox_prefix(scratch, private_tmp=False, inputs=()):
         binds += ["--ro-bind", real, path]
     # tmpfs mounts come first: whatever is bound beneath them has to be bound after.
     return [bwrap, "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent",
-            "--unshare-uts", "--unshare-cgroup-try", "--cap-drop", "ALL",
+            "--unshare-uts", "--unshare-cgroup-try",
             "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
             "--tmpfs", "/run", "--tmpfs", "/tmp", *hidden,
             "--bind", str(scratch), str(scratch), *binds,
