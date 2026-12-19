@@ -109,6 +109,16 @@ COPY kernel/10-arkaos-hardening.toml /usr/lib/bootc/kargs.d/10-arkaos-hardening.
 COPY kernel/60-arkaos-hardening.conf /usr/lib/sysctl.d/60-arkaos-hardening.conf
 COPY kernel/20-arkaos-recovery.toml /usr/lib/bootc/kargs.d/20-arkaos-recovery.toml
 COPY kernel/61-arkaos-zram-vm.conf /usr/lib/sysctl.d/61-arkaos-zram-vm.conf
+# zram swap at 1.5x memory with zstd (Fedora's zram-generator-defaults sizes it at 1x).
+COPY kernel/60-arkaos-low-memory.conf /usr/lib/systemd/zram-generator.conf.d/60-arkaos-low-memory.conf
+# rsyslog and atd off, ModemManager started by udev when a modem appears.
+COPY systemd/10-arkaos-low-memory.preset /usr/lib/systemd/system-preset/10-arkaos-low-memory.preset
+COPY udev/90-arkaos-modemmanager.rules /usr/lib/udev/rules.d/90-arkaos-modemmanager.rules
+# Calendar reminder (kalendarac, which starts Akonadi) only for KMail, KOrganizer or Kontact users.
+COPY arka-kalendarac-if-used /usr/libexec/arka-kalendarac-if-used
+# Plasma sources this before KWin starts: no on-screen keyboard process without a touchscreen,
+# unless the user turned it on (Virtual Keyboard in System Settings). Stays installed.
+COPY plasma-env/arka-virtual-keyboard.sh /etc/xdg/plasma-workspace/env/arka-virtual-keyboard.sh
 COPY systemd/plocate-updatedb.service.d/10-arkaos-ac-power.conf /usr/lib/systemd/system/plocate-updatedb.service.d/10-arkaos-ac-power.conf
 # Gentler background updates: idle priority, skipped on battery or a metered network unless
 # the last successful download is over 3 days old (arka-update-gate).
@@ -810,7 +820,41 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
 # toolbox that the big install above already brings. A late layer so the KDE layers stay cached.
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
     dnf install --setopt=keepcache=True --setopt=install_weak_deps=False -y -q distrobox
+# Remove PackageKit-command-not-found: PackageKit never runs on an image-based system, so every
+# mistyped command in a terminal printed a "PackageKit unit failed" error.
+RUN pkcnf=$(rpm -q --qf '%{NAME}\n' PackageKit-command-not-found | grep -v ' ') ; \
+    { [ -z "$pkcnf" ] || dnf remove -y -q $pkcnf; } && \
+    ! rpm -q PackageKit-command-not-found >/dev/null
+# Remove abrt, Fedora's crash reporter. It runs several services at every boot and a tray applet at every
+# sign-in, and collects crashes to report them to Fedora. systemd-coredump keeps the dumps
+# and DrKonqi still shows the crash dialog; it sends a report to KDE only if the user chooses to. The SELinux
+# alert tray stays, and gdb stays for DrKonqi's backtraces (abrt pulled it in, so it is marked first;
+# a Fedora release that no longer pulls in abrt or gdb gets gdb installed here, and nothing to remove).
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
+    { rpm -q gdb-headless >/dev/null || dnf install --setopt=keepcache=True -y -q gdb-headless; } && \
+    dnf mark user -y -q gdb-headless && \
+    abrt=$(rpm -qa 'abrt*' --qf '%{NAME}\n') && { [ -z "$abrt" ] || dnf remove -y -q $abrt; } && \
+    ! rpm -qa '*abrt*' | grep -q . && \
+    test ! -e /etc/xdg/autostart/org.freedesktop.problems.applet.desktop && \
+    rpm -q plasma-workspace plasma-drkonqi gdb-headless setroubleshoot-server kmail korganizer >/dev/null
 COPY --from=files / /
+# Fedora starts the calendar reminder daemon at every sign-in, and it brings up Akonadi and its database
+# (about 260 MiB on Nizho). Run it through a script that starts it only for people who have used KMail,
+# KOrganizer or Kontact. The build fails if the entry's Exec= line is not the one expected.
+RUN sed -i -E 's|^Exec=kalendarac( .*)?$|Exec=/usr/libexec/arka-kalendarac-if-used\1|' /etc/xdg/autostart/org.kde.kalendarac.desktop && \
+    grep -q '^Exec=/usr/libexec/arka-kalendarac-if-used' /etc/xdg/autostart/org.kde.kalendarac.desktop
+# Memory: rsyslog duplicates journald, atd is unused, and ModemManager starts from a udev rule when a
+# modem appears (the rule file is copied above). CUPS must stay on demand (cups.socket and cups.path,
+# not cups.service); the build fails if cups is installed and that ever changes. The image does not
+# install cups by name, so a missing cups.service is accepted.
+RUN systemctl disable rsyslog.service atd.service && \
+    ! systemctl is-enabled -q rsyslog.service && \
+    ! systemctl is-enabled -q atd.service && \
+    systemctl disable ModemManager.service && \
+    ! systemctl is-enabled -q ModemManager.service && \
+    systemctl is-enabled -q NetworkManager.service && \
+    { ! systemctl cat cups.service >/dev/null 2>&1 || \
+      { ! systemctl is-enabled -q cups.service && systemctl is-enabled -q cups.socket cups.path; }; }
 # Windows programs open with ArkaOS's handler (Bottles if installed, else a short explanation). Users can
 # override it in Dolphin (Open with... > Remember) or System Settings > Default Applications; their
 # ~/.config/mimeapps.list wins. Fails the build if something already ships /etc/xdg/mimeapps.list.
@@ -824,7 +868,7 @@ COPY lockscreen/arka-lockscreen-patch.py /tmp/arka-lockscreen-patch.py
 RUN python3 /tmp/arka-lockscreen-patch.py && rm /tmp/arka-lockscreen-patch.py
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=arkaos/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=arkaos' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-wallpaper /usr/libexec/arka-windows-app /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/lib/greenboot/check/required.d/40-arkaos-services.sh /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/libexec/arka-network-settings /usr/libexec/arka-update-gate /usr/libexec/arka-meeting-wait /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
+    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-wallpaper /usr/libexec/arka-windows-app /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/lib/greenboot/check/required.d/40-arkaos-services.sh /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/libexec/arka-network-settings /usr/libexec/arka-update-gate /usr/libexec/arka-meeting-wait /usr/libexec/arka-kalendarac-if-used /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/bin/bootc upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-arkaos-no-auto-reboot.conf && \

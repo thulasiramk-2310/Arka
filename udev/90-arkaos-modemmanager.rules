@@ -1,0 +1,9 @@
+# Start ModemManager only when a modem-like device appears, instead of on every boot
+# (the preset 10-arkaos-low-memory.preset turns its boot-time start off). Numbered after
+# ModemManager's own 80- rules, which set ID_MM_DEVICE_IGNORE for devices it must skip.
+# 80-mm-candidate.rules marks every tty (built-in serial ports too), so these match
+# only the kinds of device a mobile-broadband modem shows up as.
+ACTION=="add", SUBSYSTEM=="wwan", ENV{ID_MM_DEVICE_IGNORE}!="1", TAG+="systemd", ENV{SYSTEMD_WANTS}+="ModemManager.service"
+ACTION=="add", SUBSYSTEM=="usbmisc", KERNEL=="cdc-wdm*", ENV{ID_MM_DEVICE_IGNORE}!="1", TAG+="systemd", ENV{SYSTEMD_WANTS}+="ModemManager.service"
+ACTION=="add", SUBSYSTEM=="net", ENV{DEVTYPE}=="wwan", ENV{ID_MM_DEVICE_IGNORE}!="1", TAG+="systemd", ENV{SYSTEMD_WANTS}+="ModemManager.service"
+ACTION=="add", SUBSYSTEM=="tty", KERNEL=="ttyUSB*|ttyACM*", ENV{ID_MM_DEVICE_IGNORE}!="1", TAG+="systemd", ENV{SYSTEMD_WANTS}+="ModemManager.service"

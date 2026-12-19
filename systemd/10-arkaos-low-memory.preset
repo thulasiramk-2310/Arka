@@ -1,0 +1,6 @@
+# Low-memory defaults: journald already keeps the logs, so rsyslog is redundant, and atd is unused.
+# ModemManager starts from a udev rule (udev/90-arkaos-modemmanager.rules) when a modem appears.
+# Overrides Fedora's 90-default.preset (the lower number wins).
+disable rsyslog.service
+disable atd.service
+disable ModemManager.service
