@@ -4,7 +4,7 @@
 
 <h3 align="center">Privacy-first • Immutable • Built on Linux • Designed for people</h3>
 
-<p align="center"><em>A desktop operating system that makes secure computing simple, intuitive, and accessible.</em></p>
+<p align="center"><em>A privacy-first desktop operating system built on Linux.</em></p>
 
 <p align="center"><strong><a href="https://thulasiramk-2310.github.io/Arka/">Website</a></strong> · <a href="https://thulasiramk-2310.github.io/Arka/#tour">One-minute tour video</a> · <a href="https://thulasiramk-2310.github.io/Arka/docs/">Docs</a></p>
 
@@ -23,8 +23,7 @@
 
 ## What is ArkaOS?
 
-ArkaOS is a privacy-first, immutable desktop operating system built on Linux,
-designed to make secure computing simple, intuitive, and accessible for everyone.
+ArkaOS is a privacy-first, immutable desktop operating system built on Linux.
 
 It isn't trying to replace Linux — it builds on Linux's strengths while removing
 unnecessary complexity and making powerful privacy and security features
@@ -44,7 +43,7 @@ every application or network connection.
 |---|---|---|
 | ✅ Immutable rootfs (composefs) | ✅ Atomic image updates | ✅ Privacy daemon (arkad) |
 | ✅ Privacy Dashboard + weekly report | ✅ Browser sandbox (bubblewrap) | ✅ Permission manager |
-| ✅ Branded KDE Plasma shell | ✅ Capsule app store | ✅ Boot animation (Plymouth) |
+| ✅ Branded KDE Plasma shell | ✅ App Library | ✅ Boot animation (Plymouth) |
 | ✅ Custom login (SDDM) | ✅ Design System v1.0 | ✅ Icons · cursor · sounds · wallpaper |
 | ✅ WiFi · Bluetooth · power profiles | ✅ Search · clipboard · previews | ✅ First-boot welcome wizard |
 
@@ -67,7 +66,7 @@ Source work and recorded test observations toward Developer Preview 2 (see [Fiel
   blocking settings reduce some tracking; they do not prevent fingerprinting.
   “Configured” means the checked setting is in place, not “you are protected.”
   Missing or stale checks must remain unknown. See the [threat model](docs/THREAT-MODEL.md).
-- 🐞 **Source fixes from real use:** browser audio socket access and Capsule's
+- 🐞 **Source fixes from real use:** browser audio socket access and the App Library's
   user-level Flathub setup. Playback and installation still need a rebuilt-image
   test on the Nokia; source tests are not hardware confirmation.
 
@@ -117,7 +116,7 @@ Source work and recorded test observations toward Developer Preview 2 (see [Fiel
   manager keep their own icons.
 - 🐞 **Fixes from the Nokia test:** the disk image no longer enables a serial
   console (the cause of a crash loop there), and `scripts/flash-usb.sh` writes and
-  verifies USB sticks and repairs the GPT. In a VM, a Capsule app install from
+  verifies USB sticks and repairs the GPT. In a VM, an App Library app install from
   Flathub completed. Neither is confirmed on the Nokia yet.
 
 - 💿 **Installer ISO with disk encryption (first version).** `scripts/make-iso.sh`
@@ -253,24 +252,23 @@ indicators, not evidence of current protection or measured traffic.
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/dp1/dashboard.png" width="49%" alt="Historical Privacy Dashboard with an obsolete 100/100 configuration score; not evidence of current protection"/>
   <img src="assets/screenshots/dp1/privacy-report.png" width="49%" alt="Historical Privacy Report with obsolete inferred DNS coverage; not a current measurement"/>
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/dp1/capsule.png" width="49%" alt="ArkaOS Capsule — first-party app grid plus a privacy-first install catalog (Signal, Bitwarden, KeePassXC, ProtonVPN) served from Flathub"/>
+  <img src="assets/screenshots/dp1/capsule.png" width="49%" alt="ArkaOS App Library — first-party app grid plus a privacy-first install catalog (Signal, Bitwarden, KeePassXC, ProtonVPN) served from Flathub"/>
   <img src="assets/screenshots/dp1/settings.png" width="49%" alt="ArkaOS Settings — General page with automatic login, ArkaOS version and hostname, and a category sidebar"/>
 </p>
 
 <p align="center"><em>Live DP1 captures (2026-07-11): desktop, KDE lock screen, first-boot
-wizard, full-screen launcher, Privacy Dashboard, Privacy Report, Capsule, and Settings.</em></p>
+wizard, full-screen launcher, Privacy Report, App Library, and Settings.</em></p>
 
 </details>
 
 ## Roadmap
 
 <p align="center">
-  <img src="assets/branding/roadmap.svg" width="100%" alt="Roadmap: DP1 (done, qcow2/QEMU) → DP2 (current: real hardware, installer, signed updates; one laptop so far) → Beta (trusted testers) → RC (bugs and polish only) → 1.0"/>
+  <img src="assets/branding/roadmap.svg" width="100%" alt="Roadmap: DP1 (done, qcow2/QEMU) → DP2 (current: real hardware, installer, signed updates; two laptops with ArkaOS builds) → Beta (trusted testers) → RC (bugs and polish only) → 1.0"/>
 </p>
 
 ## Repository
