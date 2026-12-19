@@ -45,6 +45,10 @@ fn utc_midnight(now: u64) -> u64 {
 
 // ── the tray item ──────────────────────────────────────────────────────────
 
+/// Why the tray has no fresh answer: arkad's last check is too old, or there is no answer at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum CheckGap { Stale, #[default] Missing }
+
 #[derive(Default)]
 struct ArkaTray {
     enf: Enforcement,
@@ -52,12 +56,16 @@ struct ArkaTray {
     drifts_today: usize,
     recent: Vec<Event>,
     arkad_up: bool,
+    gap: CheckGap,
 }
 
 impl ArkaTray {
     fn header(&self) -> String {
         if !self.arkad_up {
-            return "Status unknown — no fresh privacy check".to_string();
+            return match self.gap {
+                CheckGap::Stale => "Not recently checked — no fresh privacy check",
+                CheckGap::Missing => "Unavailable — no fresh privacy check",
+            }.to_string();
         }
         if self.level == Level::Warn && self.enf.dns_user_off {
             return "DNS isn't encrypted on this network — you allowed it".to_string();
@@ -185,27 +193,27 @@ trait Arkad {
     fn sandbox_status(&self) -> zbus::Result<String>;
 }
 
-async fn read_enforcement(p: &ArkadProxy<'_>) -> Option<Enforcement> {
-    let last_check = p.last_check().await.ok()?;
-    if !check_is_fresh(Some(last_check), now(), POLL_SECS) { return None; }
+async fn read_enforcement(p: &ArkadProxy<'_>) -> Result<Enforcement, CheckGap> {
+    let last_check = p.last_check().await.map_err(|_| CheckGap::Missing)?;
+    if !check_is_fresh(Some(last_check), now(), POLL_SECS) { return Err(CheckGap::Stale); }
     // If the first read fails, arkad isn't up — report None so the tray can say so.
-    let mac = p.mac_randomization().await.ok()?;
-    let dns = p.dns_status().await.unwrap_or_else(|_| "Unknown".into());
+    let mac = p.mac_randomization().await.map_err(|_| CheckGap::Missing)?;
+    let dns = p.dns_status().await.unwrap_or_else(|_| "Unavailable".into());
     let hostname = p.hostname_privacy().await.unwrap_or(false);
     let ipv6 = p.ipv6_privacy().await.unwrap_or(false);
-    let firewall = p.firewall().await.ok()?;
-    let browser = p.browser_sandbox().await.unwrap_or_else(|_| "Unknown".into());
-    let sandbox = p.sandbox_status().await.unwrap_or_else(|_| "Unknown".into());
+    let firewall = p.firewall().await.map_err(|_| CheckGap::Missing)?;
+    let browser = p.browser_sandbox().await.unwrap_or_else(|_| "Unavailable".into());
+    let sandbox = p.sandbox_status().await.unwrap_or_else(|_| "Unavailable".into());
     // A slow read or an intervening reconcile must not bless an old snapshot.
-    if p.last_check().await.ok()? != last_check
-        || !check_is_fresh(Some(last_check), now(), POLL_SECS) { return None; }
+    if p.last_check().await.map_err(|_| CheckGap::Missing)? != last_check
+        || !check_is_fresh(Some(last_check), now(), POLL_SECS) { return Err(CheckGap::Stale); }
     let dns_ok = dns_active(&dns);
     let dns_off_by_choice = dns_user_off(&dns);
     let dns_is_paused = dns_paused(&dns);
     let dns_blocked = dns_unreachable(&dns);
     let dns_no_internet = dns_offline(&dns);
     let browser_ok = browser_active(&browser, &sandbox);
-    Some(Enforcement {
+    Ok(Enforcement {
         mac,
         dns_ok,
         dns_user_off: dns_off_by_choice,
@@ -363,7 +371,7 @@ async fn read_device_connectivity(sys: &zbus::Connection, iface: &str) -> Option
     }).await.ok().flatten()
 }
 
-/// arkad's DNS status right now (not the 30 s snapshot), Unknown when unreadable.
+/// arkad's DNS status right now (not the 30 s snapshot), default (unknown) when unreadable.
 async fn read_dns_status(sys: &zbus::Connection) -> DnsStatus {
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         let proxy = ArkadProxy::builder(sys).cache_properties(zbus::proxy::CacheProperties::No).build().await.ok()?;
@@ -472,21 +480,21 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
 /// One reading of arkad and the event log: what the tray shows right now.
 async fn snapshot(t: u64) -> (ArkaTray, Vec<Event>) {
     let enf = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        let sys = zbus::Connection::system().await.ok()?;
+        let sys = zbus::Connection::system().await.map_err(|_| CheckGap::Missing)?;
         let proxy = ArkadProxy::builder(&sys)
-            .cache_properties(zbus::proxy::CacheProperties::No).build().await.ok()?;
+            .cache_properties(zbus::proxy::CacheProperties::No).build().await.map_err(|_| CheckGap::Missing)?;
         read_enforcement(&proxy).await
-    }).await.ok().flatten();
+    }).await.unwrap_or(Err(CheckGap::Missing));
     let events = read_events();
     let drifts_today = drifts_since(&events, utc_midnight(t));
     let recent_drift = events.iter().any(|e| e.is_drift() && e.ts >= t.saturating_sub(RECENT_DRIFT_WINDOW));
 
-    let (enf_now, arkad_up) = match enf {
-        Some(e) => (e, true),
-        None => (Enforcement::default(), false),
+    let (enf_now, arkad_up, gap) = match enf {
+        Ok(e) => (e, true, CheckGap::Missing),
+        Err(g) => (Enforcement::default(), false, g),
     };
     let lvl = if arkad_up { level(&enf_now, recent_drift) } else { Level::Critical };
-    let tray = ArkaTray { enf: enf_now, level: lvl, drifts_today, recent: events.clone(), arkad_up };
+    let tray = ArkaTray { enf: enf_now, level: lvl, drifts_today, recent: events.clone(), arkad_up, gap };
     (tray, events)
 }
 
@@ -561,14 +569,22 @@ mod tests {
     fn unknown_status_hides_positive_rows_and_uses_neutral_icon() {
         let tray = ArkaTray::default();
         assert_eq!(tray.icon_name(), "dialog-question-symbolic");
-        assert!(tray.header().starts_with("Status unknown"));
+        assert!(tray.header().starts_with("Unavailable"));
         assert_eq!(tray.menu().len(), 3);
+    }
+
+    #[test]
+    fn a_stale_check_and_a_missing_one_are_worded_apart() {
+        let stale = ArkaTray { gap: CheckGap::Stale, ..ArkaTray::default() };
+        assert!(stale.header().starts_with("Not recently checked"));
+        let missing = ArkaTray::default();
+        assert!(missing.header().starts_with("Unavailable"));
     }
 
     #[test]
     fn status_line_never_reports_ok_without_a_fresh_check() {
         let tray = ArkaTray::default();
-        assert!(status_line(&tray).starts_with("unknown\tStatus unknown"));
+        assert!(status_line(&tray).starts_with("unknown\tUnavailable"));
         let up = ArkaTray { arkad_up: true, ..ArkaTray::default() };
         assert_eq!(status_line(&up), "ok\tPrivacy settings are in place");
     }
