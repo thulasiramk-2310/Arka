@@ -39,7 +39,7 @@ fn next_frame(at: usize, forward: bool, len: usize) -> (usize, bool) {
 
 /// Width of the screen the layout was drawn for.
 const DESIGN_WIDTH: f64 = 1536.0;
-/// The plain form of a green icon ("shield-green" is drawn as "shield-fill" until checked).
+/// The plain form of a green icon ("check-green" is drawn as "check-fill" until checked).
 fn plain_icon(icon: &str) -> String {
     match icon.strip_suffix("-green") {
         Some(base) => format!("{base}-fill"),
@@ -1935,7 +1935,10 @@ fn build(app: &gtk::Application) {
     if let Some(text) = caption("bottom_centre") {
         ctx.put_center(&overlay, &ctx.caps(text, &["small", "italic"], true, 0.0), 826.0);
     }
-    if let Some(text) = caption("bottom_right") {
+    // The read-only, signed-updates and reversible line describes an ArkaOS system (which writes
+    // /usr/lib/arkaos-release), so it is not shown when the desk runs on another distribution.
+    let on_arkaos = std::path::Path::new("/usr/lib/arkaos-release").exists();
+    if let Some(text) = caption("bottom_right").filter(|t| on_arkaos || !t.contains("READ-ONLY SYSTEM")) {
         ctx.put(&overlay, &ctx.caps(text, &["small"], false, 26.0), 1374.0, 826.0);
     }
 
@@ -2327,12 +2330,15 @@ fn build(app: &gtk::Application) {
                 let glass = glass.clone();
                 glib::timeout_add_local_once(std::time::Duration::from_millis(120), move || glass.queue_draw());
             }
+            // A result that exists but is old is "not recently checked"; no result is "unavailable".
+            let stale = latest.is_some() && !fresh;
             let rows = latest.as_ref().filter(|_| fresh).map_or([Setting::Unknown; 6], |sample| sample.rows);
             for ((mark, status), value) in live.privacy_rows.iter().zip(rows) {
                 let (text, class, icon) = match value {
                     Setting::Configured => ("Configured", "ok", "check-green"),
                     Setting::Attention => ("Needs attention", "warn", "status-warn"),
                     Setting::Exception => ("Off on this network", "dim", "status-unknown"),
+                    Setting::Unknown if stale => ("Not recently checked", "dim", "status-unknown"),
                     Setting::Unknown => ("Unavailable", "dim", "status-unknown"),
                 };
                 status.set_text(text);
@@ -2352,7 +2358,7 @@ fn build(app: &gtk::Application) {
                 live.pill_text.set_text("Privacy needs attention");
                 dot.add_css_class("attention");
             } else {
-                live.pill_text.set_text(if rows.contains(&Setting::Unknown) { "Privacy status unknown" } else { "DNS exception active" });
+                live.pill_text.set_text(if stale { "Privacy not recently checked" } else if rows.contains(&Setting::Unknown) { "Privacy status unavailable" } else { "DNS exception active" });
                 dot.add_css_class("off");
             }
         }
@@ -2430,7 +2436,7 @@ mod tests {
 
     #[test]
     fn green_icons_are_plain_until_the_privacy_settings_were_read() {
-        assert_eq!(plain_icon("shield-green"), "shield-fill");
+        assert_eq!(plain_icon("check-green"), "check-fill");
         assert_eq!(plain_icon("globe-bold"), "globe-bold");
         assert_eq!(plain_icon("app:firefox"), "app:firefox");
     }

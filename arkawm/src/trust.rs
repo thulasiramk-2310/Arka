@@ -61,9 +61,42 @@ pub fn allowed(role: Role, exe: &Path, extra: &[PathBuf]) -> bool {
     builtin.iter().any(|p| Path::new(p) == exe) || extra.iter().any(|p| p == exe)
 }
 
-/// The program file behind a process, read when it connects.
+/// File identity: device and inode.
+type FileId = (u64, u64);
+
+fn id_of(path: &str) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// Whether a connecting process really runs the file at `listed`: the process's own executable
+/// is the same file (device and inode) as the one at that path on the host, and the process
+/// lives in the same mount namespace as the compositor. A name from `readlink /proc/<pid>/exe`
+/// alone can be faked by a program of the same user that bind-mounts its own file over the
+/// trusted path inside a private mount namespace (`unshare -Urm`).
+///
+/// Limits: this does not stop a program of the same user that is already inside the compositor's
+/// mount namespace from running a trusted program with hostile arguments or environment, and it
+/// trusts the files under the trusted paths to be what the image shipped.
+fn same_program(exe: Option<FileId>, listed: Option<FileId>, client_ns: Option<FileId>, own_ns: Option<FileId>) -> bool {
+    match (exe, listed, client_ns, own_ns) {
+        (Some(e), Some(l), Some(c), Some(o)) => e == l && c == o,
+        _ => false,
+    }
+}
+
+/// The program file behind a process, read when it connects. `None` when the process cannot be
+/// shown to run the file at that path in this mount namespace.
 pub fn program_of(pid: i32) -> Option<PathBuf> {
-    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+    let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let listed = id_of(path.to_str()?);
+    let ok = same_program(
+        id_of(&format!("/proc/{pid}/exe")),
+        listed,
+        id_of(&format!("/proc/{pid}/ns/mnt")),
+        id_of("/proc/self/ns/mnt"),
+    );
+    ok.then_some(path)
 }
 
 /// Whether this connection belongs to a program trusted for `role`. Unknown means no.
@@ -97,5 +130,29 @@ mod tests {
         assert!(!allowed(Role::Typing, Path::new("/home/ram/bin/fcitx5"), &[]));
         assert!(!allowed(Role::Typing, Path::new("/usr/bin/kitty"), &[]));
         assert!(allowed(Role::Locker, Path::new("/opt/x/locker"), &[PathBuf::from("/opt/x/locker")]));
+    }
+
+    #[test]
+    fn identity_needs_same_file_and_same_mount_namespace() {
+        let f = Some((1, 10));
+        let ns = Some((4, 99));
+        assert!(same_program(f, f, ns, ns));
+        // a different file mounted over the trusted path
+        assert!(!same_program(Some((1, 11)), f, ns, ns));
+        assert!(!same_program(Some((2, 10)), f, ns, ns));
+        // same file seen from a private mount namespace
+        assert!(!same_program(f, f, Some((4, 100)), ns));
+        // anything unreadable is a no
+        assert!(!same_program(None, f, ns, ns));
+        assert!(!same_program(f, None, ns, ns));
+        assert!(!same_program(f, f, None, ns));
+        assert!(!same_program(f, f, ns, None));
+    }
+
+    #[test]
+    fn own_process_matches_itself() {
+        let pid = std::process::id() as i32;
+        let path = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap();
+        assert_eq!(program_of(pid), Some(path));
     }
 }

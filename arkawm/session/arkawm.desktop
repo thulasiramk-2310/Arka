@@ -2,5 +2,5 @@
 Type=Application
 Name=ArkaWM (prototype)
 Comment=ArkaOS's own window manager, in development. Alt+Shift+E ends the session.
-Exec=/home/Ram/arkawm-wt/arkawm/session/arkawm-session
+Exec=/usr/libexec/arkawm/arkawm-session
 DesktopNames=ArkaWM
