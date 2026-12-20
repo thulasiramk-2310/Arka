@@ -222,7 +222,7 @@ async fn read_enforcement(p: &ArkadProxy<'_>) -> Result<Enforcement, CheckGap> {
         browser_detail: if browser_ok {
             "Firefox sees only your Downloads folder, its own profile folder and files you pick in the file dialog".to_string()
         } else {
-            "Not confirmed".to_string()
+            "Needs attention".to_string()
         },
     })
 }
@@ -262,14 +262,20 @@ trait Notifications {
     fn action_invoked(&self, id: u32, action_key: String) -> zbus::Result<()>;
 }
 
+/// Freedesktop urgency: 0 low, 1 normal, 2 critical. KDE keeps a critical popup on screen until it is
+/// closed and ignores its timeout, so the privacy notice stays "normal": it expires and stays in history.
+fn urgency_for(_n: &Notification) -> u8 { 1 }
+
+/// How long the popup stays up, in milliseconds. Never 0 or -1 (those mean "no expiry" or "server default").
+fn expire_ms_for(n: &Notification) -> i32 { if n.critical { 10_000 } else { 8_000 } }
+
 async fn send_notification(p: &NotificationsProxy<'_>, n: &Notification) {
     let mut hints = std::collections::HashMap::new();
-    // urgency: 0 low, 1 normal, 2 critical
-    let urgency: u8 = if n.critical { 2 } else { 1 };
+    let urgency = urgency_for(n);
     hints.insert("urgency", zbus::zvariant::Value::U8(urgency));
     let icon = if n.critical { "security-low" } else { "security-medium" };
     let _ = p
-        .notify("ArkaOS Privacy", 0, icon, &n.summary, &n.body, &[], hints, 8000)
+        .notify("ArkaOS Privacy", 0, icon, &n.summary, &n.body, &[], hints, expire_ms_for(n))
         .await;
 }
 
@@ -559,6 +565,17 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn critical_privacy_notice_is_normal_urgency_and_expires() {
+        // KDE never expires a critical popup (it sat over App Library for 19 minutes on the Nokia).
+        for critical in [true, false] {
+            let n = Notification { summary: String::new(), body: String::new(), critical };
+            assert_eq!(urgency_for(&n), 1, "never critical urgency");
+            let ms = expire_ms_for(&n);
+            assert!((1_000..=15_000).contains(&ms), "has a real expiry, got {ms}");
+        }
+    }
+
     #[test]
     fn unknown_status_hides_positive_rows_and_uses_neutral_icon() {
         let tray = ArkaTray::default();

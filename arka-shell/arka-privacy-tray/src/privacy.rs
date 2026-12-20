@@ -108,7 +108,7 @@ impl Enforcement {
             Row { name: "Computer name", detail: if self.hostname { "Kept as chosen in setup".into() } else { "Not as chosen in setup".into() }, active: self.hostname },
             Row { name: "Temporary IPv6 addresses", detail: if self.ipv6 { "On".into() } else { "Off".into() }, active: self.ipv6 },
             Row { name: "Sandboxed browser", detail: self.browser_detail.clone(), active: self.browser_ok },
-            Row { name: "Firewall", detail: if self.firewall { "Rejects incoming connections".into() } else { "Not confirmed".into() }, active: self.firewall },
+            Row { name: "Firewall", detail: if self.firewall { "Rejects incoming connections".into() } else { "Needs attention".into() }, active: self.firewall },
         ]
     }
 
@@ -154,7 +154,7 @@ impl Level {
             Level::Ok => "Privacy settings are in place".to_string(),
             Level::Warn if drifts_recent <= 1 => "A privacy setting stopped matching in the last 6 hours".to_string(),
             Level::Warn => format!("Privacy settings stopped matching {drifts_recent} times in the last 6 hours"),
-            Level::Critical => "A privacy setting is off".to_string(),
+            Level::Critical => "A privacy setting needs attention".to_string(),
         }
     }
 }
@@ -282,8 +282,8 @@ impl Notifier {
         let lasted = self.down_since.is_some_and(|s| now.saturating_sub(s) >= DOWN_CONFIRM_SECS);
         let critical = if is_down && lasted && !self.fired_this_episode && self.rate_ok(now) {
             Some(Notification {
-                summary: "A privacy setting isn't in place".to_string(),
-                body: format!("Not in place: {}. Privacy Dashboard shows it as Needs attention.", down.join(", ")),
+                summary: "A privacy setting needs attention".to_string(),
+                body: format!("Needs attention: {}. The Privacy Dashboard shows it.", down.join(", ")),
                 critical: true,
             })
         } else {
@@ -531,6 +531,16 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_that_is_not_in_place_is_worded_one_way() {
+        let e = Enforcement::default();
+        let fw = e.rows().into_iter().find(|r| r.name == "Firewall").unwrap();
+        assert_eq!(fw.detail, "Needs attention");
+        let h = Level::Critical.header(0);
+        assert_eq!(h, "A privacy setting needs attention");
+        assert!(!h.contains("off"), "a running setting is never called off");
+    }
+
+    #[test]
     fn level_transitions() {
         let e = enf_all_on();
         assert_eq!(level(&e, false), Level::Ok);
@@ -556,7 +566,7 @@ mod tests {
                 assert!(!h.contains("put back") && !h.contains("changed") && !h.contains(" 0 "), "{h}");
             }
         }
-        assert_eq!(Level::Critical.header(0), "A privacy setting is off");
+        assert_eq!(Level::Critical.header(0), "A privacy setting needs attention");
     }
 
     #[test]
