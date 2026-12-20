@@ -45,11 +45,12 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked sh /build/build-
 FROM docker.io/fedora:${FEDORA_VERSION} AS wheel-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel layer-shell-qt-devel \
     wayland-devel wayland-protocols-devel plasma-wayland-protocols
+COPY arka-motion/ /build-motion/
 COPY convert/wheel/ /build/
-RUN cmake -S /build -B /build/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build/out -j"$(nproc)"
+RUN cmake -S /build -B /build/out -DCMAKE_BUILD_TYPE=Release -DARKA_MOTION_DIR=/build-motion && cmake --build /build/out -j"$(nproc)"
 # The edit window (convert/edit): crop, black out, annotate, background, trim, split, bleep.
 COPY convert/edit/ /build-edit/
-RUN cmake -S /build-edit -B /build-edit/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build-edit/out -j"$(nproc)"
+RUN cmake -S /build-edit -B /build-edit/out -DCMAKE_BUILD_TYPE=Release -DARKA_MOTION_DIR=/build-motion && cmake --build /build-edit/out -j"$(nproc)"
 # Pastes what was picked in the clipboard history, Meta + V (clipboard/).
 COPY clipboard/arka-paste.c clipboard/build.sh clipboard/patch-popup.sh /build-paste/
 RUN sh /build-paste/build.sh /build-paste/arka-paste
