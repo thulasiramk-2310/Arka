@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Shapes
 import QtQuick.Effects
+import "motion" as M   // a copy of arka-motion inside this theme: the sign-in screen must never depend on a system module (a test keeps the copy identical)
 import "Sun.js" as Sun
 
 // ArkaOS login screen (SDDM, Theme-API 2.0).
@@ -173,7 +174,7 @@ Rectangle {
             root.errorText = "That password didn't work. Try again."
             pwd.text = ""
             pwd.forceActiveFocus()
-            shake.restart()
+            shake.kick(-root.px(700))
         }
         function onLoginSucceeded() { root.errorText = "" }
     }
@@ -458,19 +459,26 @@ Rectangle {
         }
     }
 
+    M.Spring {
+        id: stageMove
+        epsilon: 0.0005
+        Component.onCompleted: snapTo(root.signin ? 1 : 0)
+    }
+    onSigninChanged: stageMove.go(signin ? 1 : 0, "gentle")
+
     // --- clock: big on lock, compact on sign-in ---------------------------------
     Column {
         id: clockCol
         z: 3
         // Lock: large and to the left, as in the design. Sign-in: smaller and centred above the account.
-        x: root.signin ? (root.width - width * scale) / 2 : root.width * 0.083
-        y: root.signin ? root.height * 0.13 : root.height * 0.27
-        scale: root.signin ? 0.52 : 1
+        // One spring (0 = lock, 1 = sign-in) moves x, y and scale together, so they never drift apart, and a
+        // switch back in mid-move keeps its speed.
+        readonly property real t: stageMove.value
+        x: root.width * 0.083 + ((root.width - width * 0.52) / 2 - root.width * 0.083) * t
+        y: root.height * 0.27 + (root.height * 0.13 - root.height * 0.27) * t
+        scale: 1 - 0.48 * t
         transformOrigin: Item.TopLeft
-        Behavior on x { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
         spacing: root.px(2)
-        Behavior on y { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
-        Behavior on scale { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
 
         Text {
             id: dateLine
@@ -565,13 +573,13 @@ Rectangle {
         Behavior on opacity { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
         Behavior on y { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
 
-        SequentialAnimation {
+        // The wrong-password shake: one damped spring kicked sideways, which swings through zero a few times
+        // and dies out (about 300 ms). It runs here as the same spring as everywhere else.
+        M.Spring {
             id: shake
-            NumberAnimation { target: shakeX; property: "x"; to: -root.px(12); duration: 50 }
-            NumberAnimation { target: shakeX; property: "x"; to: root.px(12); duration: 70 }
-            NumberAnimation { target: shakeX; property: "x"; to: -root.px(7); duration: 60 }
-            NumberAnimation { target: shakeX; property: "x"; to: root.px(4); duration: 50 }
-            NumberAnimation { target: shakeX; property: "x"; to: 0; duration: 40 }
+            preset: "shake"
+            epsilon: 0.25
+            onValueChanged: shakeX.x = value
         }
 
         // Account picture (or initial) with a soft accent halo.
