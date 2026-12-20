@@ -470,7 +470,7 @@ fn weekly_report_card(all: &[LogEvent]) -> adw::PreferencesGroup {
         ),
         (
             "Recovery events",
-            "A setting was put back",
+            "A setting matched again",
             recovered.to_string(),
             "view-refresh-symbolic",
         ),
