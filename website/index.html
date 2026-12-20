@@ -41,6 +41,11 @@ a:focus-visible, button:focus-visible, video:focus-visible { outline: 2px solid 
 .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
 .skip { position: absolute; left: -999px; } .skip:focus { left: 16px; top: 12px; background: var(--bg); padding: 8px 12px; z-index: 9; }
 
+.notice { background: var(--bg-2); border-bottom: 1px solid var(--line); }
+.notice .wrap { padding-top: 16px; padding-bottom: 16px; }
+.notice h2 { font-family: var(--sans); font-size: 17px; font-weight: 600; line-height: 24px; letter-spacing: 0; }
+.notice p { font-size: 15px; line-height: 24px; color: var(--ink-2); overflow-wrap: anywhere; }
+.notice a { color: var(--ink); }
 header.site { border-bottom: 1px solid var(--line); }
 header.site .wrap { display: flex; align-items: center; gap: 24px; height: 64px; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; text-decoration: none; }
@@ -146,6 +151,8 @@ main { overflow-x: clip; }
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
+
+<div class="notice" role="region" aria-label="Project renamed"><div class="wrap"><h2>ArkaOS is now Nizho</h2><p>ArkaOS has been renamed to Nizho. The project continues in the Nizho OS organization: <a href="https://github.com/nizho-os/nizho" rel="noopener">github.com/nizho-os/nizho</a></p></div></div>
 
 <header class="site">
   <div class="wrap">
