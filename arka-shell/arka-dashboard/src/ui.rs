@@ -70,6 +70,18 @@ fn clock_text(dt: &glib::DateTime) -> String {
     dt.format("%X").map(|s| without_seconds(&s)).unwrap_or_else(|_| "??:??".to_string())
 }
 
+/// The service's last check as local date and time, never the raw epoch number.
+fn last_check_text(secs: u64) -> String {
+    if secs == 0 {
+        return "not yet".to_string();
+    }
+    i64::try_from(secs).ok()
+        .and_then(|t| glib::DateTime::from_unix_local(t).ok())
+        .and_then(|dt| dt.format("%x %X").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "unreadable".to_string())
+}
+
 fn ago(secs: u64) -> String {
     match secs {
         0..=59 => format!("{secs} s ago"),
@@ -904,6 +916,14 @@ mod presentation_tests {
     }
 
     #[test]
+    fn last_check_is_local_time_not_a_raw_epoch() {
+        assert_eq!(last_check_text(0), "not yet");
+        let t = last_check_text(1_766_000_000);
+        assert!(!t.contains("1766000000"), "{t}");
+        assert!(t.contains(':'), "a time of day: {t}");
+    }
+
+    #[test]
     fn clock_text_drops_seconds_in_both_12_and_24_hour_forms() {
         assert_eq!(without_seconds("4:07:33 PM"), "4:07 PM");
         assert_eq!(without_seconds("04:07:33 pm"), "04:07 pm");
@@ -1006,9 +1026,10 @@ fn apply_privacy(s: &DashboardState, rows: [&SettingRow; 6], summary: &Summary, 
          arkad::hostname  HostnamePrivacy = {}\n\
          arkad::ipv6      Ipv6Privacy = {}\n\
          arkad::sandbox   SandboxStatus = {}, BrowserSandbox = {}\n\
+         arkad::firewall  Firewall = {}\n\
          LastCheck  {}",
         s.dns_status.as_str(), s.mac_randomization, s.hostname_privacy, s.ipv6_privacy,
-        s.sandbox_status.as_str(), s.browser_sandbox.as_str(), s.last_check,
+        s.sandbox_status.as_str(), s.browser_sandbox.as_str(), s.firewall, last_check_text(s.last_check),
     ));
 }
 

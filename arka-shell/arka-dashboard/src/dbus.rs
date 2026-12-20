@@ -104,7 +104,7 @@ async fn fetch_full(
         mac_randomization: proxy.mac_randomization().await?,
         hostname_privacy:  proxy.hostname_privacy().await?,
         ipv6_privacy:      proxy.ipv6_privacy().await?,
-        // Older arkad builds have no firewall check: show it as not configured.
+        // Older arkad builds have no firewall check: show it as needing attention.
         firewall:          proxy.firewall().await.unwrap_or(false),
         // Older arkad builds have no such property: mDNS is then not shown as allowed.
         mdns_allowed:      proxy.mdns_allowed().await.unwrap_or(false),
