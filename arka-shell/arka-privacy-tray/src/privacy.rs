@@ -281,7 +281,7 @@ impl Notifier {
         let critical = if is_down && lasted && !self.fired_this_episode && self.rate_ok(now) {
             Some(Notification {
                 summary: "A privacy setting isn't in place".to_string(),
-                body: format!("Not in place: {}. arkad will try to apply it again.", down.join(", ")),
+                body: format!("Not in place: {}. Privacy Dashboard shows it as Needs attention.", down.join(", ")),
                 critical: true,
             })
         } else {
