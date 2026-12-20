@@ -11,7 +11,7 @@ var ROWS = [
 ]
 var STALE_SECS = 90   // arkad checks about every 60 s; the tray expires a check after three 30 s polls
 
-var CONFIGURED = "Configured", ATTENTION = "Needs attention", NOT_SET = "Not configured", UNAVAILABLE = "Unavailable"
+var CONFIGURED = "Configured", ATTENTION = "Needs attention", NOT_SET = "Needs attention", UNAVAILABLE = "Unavailable"
 
 // Turn one reported value into a state. Anything unclear is Unavailable, never Configured.
 function stateOf(kind, value) {
@@ -39,6 +39,18 @@ function dnsHelp(value) {
             : value === "Offline" ? "A test lookup failed and the DNS server couldn't be connected to. This network may have no internet access, need a sign-in page, or block that server."
             : ""
     return why === "" ? "" : why + " Apps may fail to load or install. Open the Privacy Dashboard to see the choice to allow unencrypted DNS on this network only."
+}
+
+// When exactly one setting is out and needs attention (a gap or a failed check), its title; otherwise "".
+// Unclear or stale states never get a name: they are not known to be out.
+function singleOut(states) {
+    var out = -1
+    for (var i = 0; i < states.length; i++) {
+        if (states[i] === CONFIGURED) continue
+        if (out >= 0) return ""
+        out = i
+    }
+    return out >= 0 && states[out] === NOT_SET ? ROWS[out].title : ""
 }
 
 // busctl --json=short prints one {"type":..,"data":..} document per property, in the order asked.

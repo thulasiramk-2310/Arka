@@ -38,6 +38,7 @@ PlasmoidItem {
     })
     readonly property int configured: states.filter(function (s) { return s === R.CONFIGURED }).length
     readonly property int total: R.ROWS.length
+    readonly property string singleOut: R.singleOut(states)
     // "ok", "partial" or "none"
     readonly property string level: stale ? "none" : configured === total ? "ok" : "partial"
     // Set only for a fresh check in which arkad's test lookup failed.
@@ -46,6 +47,7 @@ PlasmoidItem {
                                  : stale ? i18n("Privacy check is out of date")
                                  : dnsHelp !== "" ? i18n("Privacy: a name lookup failed, open to see")
                                  : configured === total ? i18n("Privacy: %1 of %2 settings in place", configured, total)
+                                 : singleOut ? i18n("Privacy: %1 needs attention", singleOut)
                                  : i18n("Privacy: %1 of %2 settings in place, open to see which", configured, total)
     readonly property string heading: !values ? i18n("Can't check right now")
                                    : stale ? i18n("Not recently checked")
