@@ -131,6 +131,16 @@ fn build_ui(app: &adw::Application) {
     note.set_margin_top(18);
     col.append(&note);
 
+    // KWin tracks this gesture with the fingers (checked in its 6.8.4 source: the Overview takes four fingers
+    // up on a touchpad and follows the swipe).
+    let gesture = label(
+        "On a touchpad that supports four fingers: swipe up with four fingers to see all windows. \
+         The view follows your fingers.",
+        "wl-note",
+    );
+    gesture.set_margin_top(8);
+    col.append(&gesture);
+
     let spacer = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     spacer.set_vexpand(true);
     col.append(&spacer);
