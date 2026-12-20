@@ -92,6 +92,16 @@ pub struct ArkaWm {
     /// Something may have changed on screen since the last frame (an app spoke, or the user did
     /// something). On hardware a frame is drawn only when this is set, so an idle desktop costs nothing.
     pub redraw_wanted: bool,
+    /// Less motion was asked for (`NIZHO_REDUCED_MOTION=1` or `ARKAWM_MOTION=off`).
+    pub reduced_motion: bool,
+    /// Seconds between frames, from the screen's own timestamps when there are some.
+    pub frame_clock: crate::motion::FrameClock,
+    /// When the screen last showed a frame (its vblank), if it said.
+    pub vblank_stamp: Option<std::time::Duration>,
+    /// Windows just put away, still drawn while they shrink and fade.
+    pub ghosts: Vec<crate::winmotion::Ghost>,
+    /// Developer: write the time between frames (ms, and whether something was moving) to this file when NizhoWM quits.
+    pub frame_log: Option<(std::path::PathBuf, Vec<(f64, bool)>, Option<std::time::Instant>)>,
 
     // Smithay State
     pub compositor_state: CompositorState,
@@ -239,6 +249,11 @@ impl ArkaWm {
             dmabuf: None,
             udev: None,
             redraw_wanted: true,
+            reduced_motion: crate::motion::reduced_motion(),
+            frame_clock: Default::default(),
+            vblank_stamp: None,
+            ghosts: Vec::new(),
+            frame_log: std::env::var_os("ARKAWM_FRAME_LOG").map(|p| (p.into(), Vec::new(), None)),
             socket_name,
 
             compositor_state,
@@ -399,6 +414,8 @@ pub struct Managed {
     pub decorated: bool,
     /// The drawn bar and what it was drawn from.
     pub bar: Option<(crate::titlebar::BarKey, smithay::backend::renderer::element::memory::MemoryRenderBuffer)>,
+    /// How the window is moving on screen (see `winmotion.rs`).
+    pub anim: crate::winmotion::WindowMotion,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -514,5 +531,26 @@ mod tests {
         assert_eq!(scale_from(Some("NaN")), 1.0);
         // 1.333 is not a 1/120 step; the nearest one is 160/120
         assert_eq!(scale_from(Some("1.333")), 160.0 / 120.0);
+    }
+}
+
+impl ArkaWm {
+    /// Developer: note that a frame is being drawn now (nested window only).
+    pub fn log_frame(&mut self) {
+        let moving = self.windows.iter().any(|m| !m.anim.is_still()) || !self.ghosts.is_empty();
+        if let Some((_, list, last)) = self.frame_log.as_mut() {
+            let now = std::time::Instant::now();
+            if let Some(before) = last {
+                list.push((now.duration_since(*before).as_secs_f64() * 1000.0, moving));
+            }
+            *last = Some(now);
+        }
+    }
+
+    pub fn write_frame_log(&self) {
+        if let Some((path, list, _)) = self.frame_log.as_ref() {
+            let text: String = list.iter().map(|(ms, moving)| format!("{ms:.3} {}\n", *moving as u8)).collect();
+            let _ = std::fs::write(path, text);
+        }
     }
 }

@@ -92,6 +92,7 @@ impl ArkaWm {
                 row_width: DEFAULT_ROW_WIDTH,
                 decorated: false,
                 bar: None,
+                anim: crate::winmotion::WindowMotion::opening(self.reduced_motion),
             },
         );
         self.focus_index(at);
@@ -135,6 +136,12 @@ impl ArkaWm {
         loc.y = loc.y.min(area.loc.y + area.size.h - size.h).max(area.loc.y);
         self.windows[index].rect = Rectangle::new(loc, size);
         self.arrange();
+        // It arrives where it is put: no slide from the cascade spot, then it opens.
+        let anim = &mut self.windows[index].anim;
+        anim.dx.jump(0.0);
+        anim.dy.jump(0.0);
+        anim.appear_again();
+        self.redraw_wanted = true;
     }
 
     pub fn remove_window(&mut self, surface: &WlSurface) {
@@ -186,6 +193,16 @@ impl ArkaWm {
             toplevel.send_pending_configure();
         }
         let window = managed.window.clone();
+        // it shrinks and fades out where it was drawn, instead of vanishing
+        if let Some(loc) = self.space.element_location(&window) {
+            let (dx, dy) = self.windows[index].anim.offset();
+            let shown = loc - window.geometry().loc + Point::from((dx, dy));
+            let bar = self.bar_rect(&self.windows[index]).zip(self.windows[index].bar.as_ref()).map(|(rect, (_, buffer))| {
+                (Rectangle::new(rect.loc + Point::from((dx, dy)), rect.size), buffer.clone())
+            });
+            self.ghosts.push(crate::winmotion::Ghost::new(window.clone(), shown, bar, self.reduced_motion));
+            self.redraw_wanted = true;
+        }
         self.space.unmap_elem(&window);
         self.focus_top();
     }
@@ -236,6 +253,11 @@ impl ArkaWm {
             return;
         }
         self.focused = index;
+        if self.windows[index].minimized {
+            // coming back from being put away: it opens again
+            self.windows[index].anim.appear_again();
+            self.redraw_wanted = true;
+        }
         self.windows[index].minimized = false;
         for (i, managed) in self.windows.iter().enumerate() {
             managed.window.set_activated(i == index);
@@ -524,7 +546,7 @@ impl ArkaWm {
             if toplevel.is_initial_configure_sent() {
                 toplevel.send_pending_configure();
             }
-            self.space.map_element(window.clone(), rect.loc, false);
+            self.map_animated(window.clone(), rect.loc);
         }
     }
 
@@ -550,6 +572,7 @@ impl ArkaWm {
         let total = x - GAP;
         self.view_x = self.view_x.min((total - inner_w).max(0)).max(0);
 
+        let mut places = Vec::new();
         for (managed, &(x, w)) in self.windows.iter().zip(&xs) {
             let toplevel = managed.window.toplevel().unwrap();
             toplevel.with_pending_state(|s| {
@@ -568,7 +591,22 @@ impl ArkaWm {
                 toplevel.send_pending_configure();
             }
             let loc = (area.loc.x + GAP + x - self.view_x, area.loc.y + GAP + self.bar_height(managed));
-            self.space.map_element(managed.window.clone(), loc, false);
+            places.push((managed.window.clone(), Point::<i32, Logical>::from(loc)));
+        }
+        for (window, loc) in places {
+            self.map_animated(window, loc);
+        }
+    }
+
+    /// Put a window at its place. What is drawn does not jump: the difference becomes a slide that
+    /// keeps any speed it already had.
+    fn map_animated(&mut self, window: Window, loc: Point<i32, Logical>) {
+        let before = self.space.element_location(&window);
+        self.space.map_element(window.clone(), loc, false);
+        let (Some(before), Some(index)) = (before, self.index_of_window(&window)) else { return };
+        if before != loc && self.windows[index].placed {
+            self.windows[index].anim.slide_from((before.x - loc.x, before.y - loc.y));
+            self.redraw_wanted = true;
         }
     }
 }

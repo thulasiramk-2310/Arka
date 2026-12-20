@@ -11,6 +11,7 @@ use smithay::{
             render_elements,
             solid::SolidColorRenderElement,
             surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
+            utils::RescaleRenderElement,
             AsRenderElements, Kind,
         },
         gles::GlesRenderer,
@@ -40,6 +41,9 @@ render_elements! {
     Solid=SolidColorRenderElement,
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
+    // a window, or its title bar, while it opens, moves or is put away
+    Rescaled=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    RescaledMemory=RescaleRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
 }
 
 /// One frame, topmost element first.
@@ -52,6 +56,11 @@ pub struct Frame {
 
 /// Build the frame. `pointer` draws ArkaWM's own pointer (on hardware; nested, the outer desktop draws it).
 pub fn frame(state: &mut ArkaWm, renderer: &mut GlesRenderer, output: &Output, pointer: bool) -> Frame {
+    // Move what is moving by the time since the last frame; while anything moves, another frame follows.
+    let dt = state.frame_clock.tick(state.vblank_stamp, std::time::Instant::now());
+    if state.advance_motion(dt) {
+        state.redraw_wanted = true;
+    }
     let scale = state.scale;
     let area = state.space.output_geometry(output).unwrap_or_default();
     let origin = area.loc;
@@ -149,34 +158,22 @@ pub fn frame(state: &mut ArkaWm, renderer: &mut GlesRenderer, output: &Output, p
     draw_layers(&[Layer::Top], renderer, &mut elements);
 
     state.update_bars();
+    // Windows just put away: still drawn as they shrink and fade, above the rest.
+    let ghosts: Vec<_> = state.ghosts.iter().map(|g| (g.window.clone(), g.loc, g.bar.clone(), g.alpha(), g.scale())).collect();
+    for (window, shown, bar, alpha, grow) in ghosts {
+        window_elements(renderer, &mut elements, &window, shown - origin, bar.map(|(rect, buffer)| (rect.loc - origin, rect.size, buffer)), alpha, grow, scale);
+    }
     let windows: Vec<_> = state.space.elements().rev().cloned().collect();
     for window in windows {
         let Some(loc) = state.space.element_location(&window) else { continue };
-        let at = loc - window.geometry().loc - origin;
-        elements.extend(window.render_elements::<OverlayElement>(
-            renderer,
-            at.to_physical_precise_round(scale),
-            Scale::from(scale),
-            1.0,
-        ));
         let Some(index) = state.index_of_window(&window) else { continue };
         let managed = &state.windows[index];
-        if let (Some(rect), Some((_, buffer))) = (state.bar_rect(managed), managed.bar.as_ref()) {
-            let place: Point<f64, Physical> = (rect.loc - origin).to_f64().to_physical(scale);
-            match MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                place,
-                buffer,
-                None,
-                // the whole picture (drawn at screen resolution), shown at the bar's logical size
-                Some(Rectangle::from_size((rect.size.w as f64 * scale, rect.size.h as f64 * scale).into())),
-                Some(rect.size),
-                Kind::Unspecified,
-            ) {
-                Ok(element) => elements.push(OverlayElement::Memory(element)),
-                Err(err) => tracing::warn!("title bar not drawn: {err:?}"),
-            }
-        }
+        // a window not yet placed has not shown anything: no opening effect on it
+        let (alpha, grow, (dx, dy)) =
+            if managed.placed { (managed.anim.alpha(), managed.anim.scale(), managed.anim.offset()) } else { (1.0, 1.0, (0, 0)) };
+        let shift = Point::<i32, smithay::utils::Logical>::from((dx, dy));
+        let bar = state.bar_rect(managed).zip(managed.bar.as_ref()).map(|(rect, (_, buffer))| (rect.loc - origin + shift, rect.size, buffer.clone()));
+        window_elements(renderer, &mut elements, &window, loc - window.geometry().loc - origin + shift, bar, alpha, grow, scale);
     }
     draw_layers(&[Layer::Bottom, Layer::Background], renderer, &mut elements);
 
@@ -369,5 +366,66 @@ mod tests {
         assert!(!in_arrow(8.0, 2.0));
         assert!(!in_arrow(1.0, 19.0));
         assert!(in_arrow(8.0, 17.0));
+    }
+}
+
+/// A window, and its title bar if ArkaWM draws one, as they are drawn now: faded to `alpha` and grown to
+/// `grow` (0.94 to 1) about their middle. `at` is where the app's surface starts, the bar's `(place, size,
+/// picture)` is in logical pixels, both relative to the screen's top left.
+fn window_elements(
+    renderer: &mut GlesRenderer,
+    elements: &mut Vec<OverlayElement>,
+    window: &smithay::desktop::Window,
+    at: Point<i32, smithay::utils::Logical>,
+    bar: Option<(Point<i32, smithay::utils::Logical>, Size<i32, smithay::utils::Logical>, MemoryRenderBuffer)>,
+    alpha: f32,
+    grow: f64,
+    scale: f64,
+) {
+    let plain = alpha >= 1.0 && (grow - 1.0).abs() < 1e-6;
+    let geo = window.geometry();
+    // the middle of the whole frame, bar included, in physical pixels
+    let top = bar.as_ref().map(|(place, ..)| place.y).unwrap_or(at.y + geo.loc.y);
+    let middle: Point<i32, Physical> = Point::<i32, smithay::utils::Logical>::from((at.x + geo.loc.x + geo.size.w / 2, (top + at.y + geo.loc.y + geo.size.h) / 2))
+        .to_f64()
+        .to_physical_precise_round(scale);
+    if plain {
+        elements.extend(window.render_elements::<OverlayElement>(renderer, at.to_physical_precise_round(scale), Scale::from(scale), 1.0));
+    } else {
+        let parts = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, at.to_physical_precise_round(scale), Scale::from(scale), alpha);
+        elements.extend(parts.into_iter().map(|part| OverlayElement::Rescaled(RescaleRenderElement::from_element(part, middle, grow))));
+    }
+    let Some((place, size, buffer)) = bar else { return };
+    let place: Point<f64, Physical> = place.to_f64().to_physical(scale);
+    match MemoryRenderBufferRenderElement::from_buffer(
+        renderer,
+        place,
+        &buffer,
+        (!plain).then_some(alpha),
+        // the whole picture (drawn at screen resolution), shown at the bar's logical size
+        Some(Rectangle::from_size((size.w as f64 * scale, size.h as f64 * scale).into())),
+        Some(size),
+        Kind::Unspecified,
+    ) {
+        Ok(element) if plain => elements.push(OverlayElement::Memory(element)),
+        Ok(element) => elements.push(OverlayElement::RescaledMemory(RescaleRenderElement::from_element(element, middle, grow))),
+        Err(err) => tracing::warn!("title bar not drawn: {err:?}"),
+    }
+}
+
+impl ArkaWm {
+    /// Move every window's animation on by `dt` seconds. True while something still moves.
+    pub fn advance_motion(&mut self, dt: f64) -> bool {
+        let mut busy = false;
+        for managed in &mut self.windows {
+            busy |= managed.anim.advance(dt);
+        }
+        // a ghost stays until its last frame has been drawn
+        self.ghosts.retain_mut(|ghost| {
+            let going = ghost.advance(dt);
+            busy |= going;
+            going
+        });
+        busy
     }
 }

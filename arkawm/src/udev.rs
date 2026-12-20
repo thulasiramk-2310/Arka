@@ -333,8 +333,12 @@ pub fn init_udev(event_loop: &mut EventLoop<'static, ArkaWm>, state: &mut ArkaWm
     })?;
 
     // The screen has shown a frame: draw the next.
-    event_loop.handle().insert_source(drm_events, |event, _, state| match event {
+    event_loop.handle().insert_source(drm_events, |event, meta, state| match event {
         DrmEvent::VBlank(crtc) => {
+            // when the screen really showed the frame: the animations are timed by it
+            if let Some(smithay::backend::drm::DrmEventTime::Monotonic(time)) = meta.as_ref().map(|m| m.time) {
+                state.vblank_stamp = Some(time);
+            }
             if let Some(screen) = state.udev.as_mut().and_then(|u| u.screens.iter_mut().find(|s| s.crtc == crtc)) {
                 match screen.surface.frame_submitted() {
                     Ok(Some(true)) if state.locked => { state.awaiting_lock_frame.remove(&screen.output); }

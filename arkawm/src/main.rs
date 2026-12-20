@@ -7,6 +7,8 @@ mod grabs;
 mod input;
 mod keys;
 mod layout;
+mod motion;
+mod winmotion;
 mod capture;
 mod ipc;
 mod render;
@@ -90,6 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.sync_toplevels();
         crate::udev::draw_if_wanted(state)
     })?;
+    state.write_frame_log();
 
     Ok(())
 }

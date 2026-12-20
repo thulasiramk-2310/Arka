@@ -105,6 +105,7 @@ pub fn init_winit(
             }
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => {
+                state.log_frame();
                 let shot = state.shot_request.take();
                 let capture = state.capture.take();
                 // Nested, the outer desktop draws the pointer; `ARKAWM_DRAW_POINTER=1` draws ours too, for testing.
