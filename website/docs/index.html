@@ -175,7 +175,7 @@ Hardware                x86_64 · UEFI</pre>
         </figure>
 
         <h3 id="arkad" style="margin-top:44px;font-size:21px;font-weight:600;color:#4DB491">arkad · privacy daemon</h3>
-        <p style="margin-top:14px;font-size:15.5px;line-height:1.7;color:#C6CCD8;text-wrap:pretty">A system service that applies a fixed privacy state at boot and re-checks it while the machine runs. If something resets a setting, arkad puts it back and records that it did.</p>
+        <p style="margin-top:14px;font-size:15.5px;line-height:1.7;color:#C6CCD8;text-wrap:pretty">A system service that applies a fixed privacy state at boot and re-checks it while the machine runs. If a setting stops matching, arkad tries to apply it again, and the Privacy Dashboard marks it Needs attention until it is back.</p>
         <pre style="margin-top:18px;background:#0E1119;border:1px solid #1C2230;border-radius:9px;padding:18px;font-size:12.5px;line-height:1.9;color:#EEF1F6;overflow-x:auto">$ arkactl status
 arkad                  enforcing
 mac-address            randomized
