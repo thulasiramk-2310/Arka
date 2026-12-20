@@ -56,7 +56,7 @@ So we can't show that every item on it was met.
 | Privacy Dashboard | Lists each setting and when it was last checked | VM |
 | Browser sandbox | Firefox runs inside bubblewrap | VM |
 | Permissions app | Switches for the direct grants of Flatpak apps | VM |
-| App Library (called Capsule in DP1) | App store front end for Flathub | VM |
+| App Library | App store front end for Flathub | VM |
 | KDE Plasma look | ArkaOS theme, icons, cursor, sounds, wallpaper | VM, two laptops |
 | Boot animation and login screen | Plymouth and SDDM themes | VM |
 | First-boot setup | Creates your account | VM |
@@ -116,6 +116,40 @@ exactly that: we haven't tried it.
 - **arka-pulse.** A read-only *System Health* view (`org.arka.pulse`, like
   `arkad`). It only watches, and it says what it can't measure yet. See the
   [design](docs/RELIABILITY-ARKA-PULSE.md).
+
+### Desktop and apps merged on 17 and 18 December
+
+These changes are on `master`. Each line says where it was tested; none of it
+has been tried on hardware.
+
+- **Meeting mode.** A Settings page and a small agent that makes update and
+  upkeep jobs wait while it is on. Started and stopped in a VM on 18 December.
+- **Focus priority and battery saver.** The app in front gets a larger share of
+  the computer when apps compete, and a battery saver slows background apps on
+  low battery. In a VM on 18 December the priority service was running and
+  `uresourced` had applied its boost; the battery saver switch itself is not
+  named in the test notes.
+- **Charge limit.** A Settings switch that limits battery charging where the
+  laptop allows it. Merged; the test notes do not mention it.
+- **Touchpad gestures.** Three fingers up and down open the overview and show
+  the desktop, once per swipe, with an off switch on the new Devices page. Seen
+  in a VM with a virtual touchpad on 18 December, one action per swipe up and down.
+- **Windows programs through Bottles.** Opening a .exe or .msi file opens it in
+  Bottles if you have installed Bottles from the App Library; if not, a dialog
+  explains how to get it. Nothing is installed for you. The file handler was
+  checked in a VM on 18 December; running a program in Bottles is not in the
+  test notes.
+- **Peaks login picture.** The sign-in screen shows the Peaks picture for the
+  time of day. Merged on 17 December (PR #46); it was in the candidate image
+  tested in a VM before that merge, and the test notes do not mention this
+  picture.
+- **App Library.** It shows the real download size and, while installing, bytes
+  downloaded and time left. It is pinned in the dock in place of Discover. Unit
+  tests pass; the size and progress change was tested in a VM on Nizho, the same OS
+  under another name.
+- **Updates apply again.** The EFI partition's automount is kept off `/boot`, so
+  a staged update can finish. Finalizing an update was checked in a VM on 18 December.
+- **Kernel.** Linux 7.4 is not final, so the image keeps Fedora's kernel.
 
 ### Installing, updating, rolling back
 
@@ -199,7 +233,8 @@ exactly that: we haven't tried it.
 - **How we word privacy.** Firefox's tracking and fingerprinting-script blocking
   reduce some tracking. They do not prevent fingerprinting. *Configured* means
   the checked setting is in place, not "you are protected". A check that is
-  missing or stale shows as unknown. See the [threat model](docs/THREAT-MODEL.md).
+  missing shows as Unavailable, and one that is out of date as Not recently
+  checked. See the [threat model](docs/THREAT-MODEL.md).
 - **Firewall on by default.** An ArkaOS firewall zone rejects connections other
   computers try to open to this one. `arkad` checks the zone's actual rules and
   policies as well as its name. Setup, the dashboard and the tray show the result.
@@ -578,7 +613,7 @@ To build it yourself, see [docs/BUILDING.md](docs/BUILDING.md).
 Fedora 44 candidate, light look. Taken in a VM on 2026-11-03 from the image built from commit `9c02682`; later changes are not in these pictures:
 
 <p align="center">
-  <img src="website/img/desktop-light.png" width="100%" alt="The ArkaOS desktop in its light look: a slim top bar with the ArkaOS logo and name, a search button, a status pill reading 6 of 6 settings configured, a small activity line, the system tray and the clock; the ArkaOS Dock with Files, Firefox, a terminal, Discover, the Privacy Dashboard, a calculator and Settings, then a divider and Trash; and a pale wallpaper with the ArkaOS triangle in thin lines"/>
+  <img src="website/img/desktop-light.png" width="100%" alt="The ArkaOS desktop in its light look: a slim top bar with the ArkaOS logo and name, a search button, a status pill reading 6 of 6 settings configured, a small activity line, the system tray and the clock; the ArkaOS Dock with Files, Firefox, a terminal, the Privacy Dashboard, a calculator and Settings, then a divider and Trash; and a pale wallpaper with the ArkaOS triangle in thin lines"/>
 </p>
 <p align="center">
   <img src="website/img/dock-light.png" width="60%" alt="Close-up of the ArkaOS Dock with the pointer on the Privacy Dashboard icon: icons grow around the pointer and a small label above it shows its name"/>
@@ -591,25 +626,23 @@ Fedora 44 candidate, light look. Taken in a VM on 2026-11-03 from the image buil
 <details>
 <summary><strong>Historical DP1 screenshots (outdated)</strong></summary>
 
-The dashboard score and report's DNS coverage shown below are obsolete
-indicators, not evidence of current protection or measured traffic.
+The Privacy Report's DNS coverage shown below is an obsolete indicator,
+not evidence of current protection or measured traffic.
 
 <p align="center">
   <img src="assets/screenshots/dp1/wizard.png" width="49%" alt="ArkaOS first-boot welcome wizard: privacy feature list (composefs, DoT DNS, MAC random, IPv6, bwrap) beside an account-setup prompt"/>
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/dp1/dashboard.png" width="49%" alt="Historical Privacy Dashboard with an obsolete 100/100 configuration score; not evidence of current protection"/>
   <img src="assets/screenshots/dp1/privacy-report.png" width="49%" alt="Historical Privacy Report with obsolete inferred DNS coverage; not a current measurement"/>
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/dp1/capsule.png" width="49%" alt="ArkaOS App Library, called Capsule in DP1: first-party app grid plus an install catalog (Signal, Bitwarden, KeePassXC, ProtonVPN) served from Flathub"/>
+  <img src="assets/screenshots/dp1/capsule.png" width="49%" alt="ArkaOS App Library (DP1 screenshot): first-party app grid plus an install catalog (Signal, Bitwarden, KeePassXC, ProtonVPN) served from Flathub"/>
   <img src="assets/screenshots/dp1/settings.png" width="49%" alt="ArkaOS Settings: General page with automatic login, ArkaOS version and hostname, and a category sidebar"/>
 </p>
 
-<p align="center"><em>Live DP1 captures (2026-07-11): first-boot wizard, Privacy Dashboard,
-Privacy Report, the app store (then called Capsule), and Settings.</em></p>
+<p align="center"><em>Live DP1 captures (2026-07-11): first-boot wizard, Privacy Report, the app store (App Library), and Settings.</em></p>
 
 </details>
 

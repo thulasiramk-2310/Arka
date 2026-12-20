@@ -141,7 +141,7 @@ bootc-image-builder --type qcow2 arkaos:dev</pre>
       <section id="prove" style="margin-top:72px;border-top:1px solid #1C2230;padding-top:36px">
         <p style="font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:.16em;color:#4DB491">03</p>
         <h2 style="margin-top:12px;font-size:30px;font-weight:700;letter-spacing:-.02em">What we prove / what we don’t</h2>
-        <p style="margin-top:18px;font-size:16px;line-height:1.7;color:#C6CCD8;text-wrap:pretty">Configured means a checked setting is in place, not that you are protected. These rows describe expected mechanisms, not live checks of your machine. Missing or stale observations remain unknown; every candidate needs fresh image tests.</p>
+        <p style="margin-top:18px;font-size:16px;line-height:1.7;color:#C6CCD8;text-wrap:pretty">Configured means a checked setting is in place, not that you are protected. These rows describe expected mechanisms, not live checks of your machine. A check that is missing shows as Unavailable and one that is out of date as Not recently checked; every candidate needs fresh image tests.</p>
 
         <div style="margin-top:28px;display:flex;flex-direction:column;gap:2px">
           <div style="display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.4fr) 110px;gap:16px;padding:12px 16px;font-family:'JetBrains Mono',monospace;font-size:10.5px;letter-spacing:.14em;color:#8B93A3;border-bottom:1px solid #1C2230">
@@ -175,19 +175,21 @@ Hardware                x86_64 · UEFI</pre>
         </figure>
 
         <h3 id="arkad" style="margin-top:44px;font-size:21px;font-weight:600;color:#4DB491">arkad · privacy daemon</h3>
-        <p style="margin-top:14px;font-size:15.5px;line-height:1.7;color:#C6CCD8;text-wrap:pretty">A system service that applies a fixed privacy state at boot and re-checks it while the machine runs. If something resets a setting, arkad puts it back and records that it did.</p>
-        <pre style="margin-top:18px;background:#0E1119;border:1px solid #1C2230;border-radius:9px;padding:18px;font-size:12.5px;line-height:1.9;color:#EEF1F6;overflow-x:auto">$ arkactl status
-arkad                  enforcing
-mac-address            randomized
-dns                    dot · 9.9.9.9 (quad9)
-hostname               masked
-ipv6                   privacy addresses
-browser-sandbox        bubblewrap · firefox
-last re-check          14s ago</pre>
+        <p style="margin-top:14px;font-size:15.5px;line-height:1.7;color:#C6CCD8;text-wrap:pretty">A system service that applies a fixed privacy state at boot and re-checks it while the machine runs. If a setting stops matching, arkad tries to apply it again, and the Privacy Dashboard marks it Needs attention until it is back.</p>
+        <p style="margin-top:14px;font-size:14.5px;line-height:1.65;color:#8B93A3">Its state can be read from the system bus. This is the output from the ArkaOS image 44.20261218.0 on a test laptop (Intel i5-10210U) on 20 December 2026:</p>
+        <pre style="margin-top:18px;background:#0E1119;border:1px solid #1C2230;border-radius:9px;padding:18px;font-size:12.5px;line-height:1.9;color:#EEF1F6;overflow-x:auto">$ busctl get-property org.arka.arkad /org/arka/arkad \
+    org.arka.arkad DnsStatus MacRandomization HostnamePrivacy Ipv6Privacy Firewall BrowserSandbox
+s "Encrypted"
+b true
+b true
+b true
+b false
+s "Ephemeral"</pre>
+        <p style="margin-top:14px;font-size:14.5px;line-height:1.65;color:#8B93A3">Firewall reads false here because SSH had been opened on this laptop for the test; the Privacy Dashboard shows it as Needs attention.</p>
         <p style="margin-top:14px;font-size:14.5px;line-height:1.65;color:#8B93A3">What this does not do: it does not hide your IP address from sites you visit, and DNS-over-TLS moves your resolution to Quad9 rather than making it unobservable.</p>
 
         <h3 id="pulse" style="margin-top:44px;font-size:21px;font-weight:600;color:#54D6C6">arka-pulse · reliability layer</h3>
-        <p style="margin-top:14px;font-size:15.5px;line-height:1.7;color:#C6CCD8;text-wrap:pretty">Local reliability monitoring and prediction. Currently focused on telemetry, detection, prediction and verification; recovery actions remain constrained and experimental. Nothing is sent off the device.</p>
+        <p style="margin-top:14px;font-size:15.5px;line-height:1.7;color:#C6CCD8;text-wrap:pretty">Local reliability monitoring and prediction. Currently focused on telemetry, detection, prediction and verification; recovery actions remain constrained and experimental. The arka-pulsed service runs without network access (systemd PrivateNetwork=yes, local sockets only), so it has no way to send its readings off the device.</p>
         <ul style="margin-top:18px;display:flex;flex-direction:column;gap:12px;font-size:15px;line-height:1.6;color:#8B93A3">
           <li style="display:flex;gap:12px"><span style="color:#4DB491;font-family:'JetBrains Mono',monospace">●</span><span><strong style="color:#EEF1F6;font-weight:600">Telemetry</strong> — disk, memory, thermals, service failures, journal patterns, collected locally.</span></li>
           <li style="display:flex;gap:12px"><span style="color:#4DB491;font-family:'JetBrains Mono',monospace">●</span><span><strong style="color:#EEF1F6;font-weight:600">Detection</strong> — degradation surfaced with the signal that triggered it.</span></li>
@@ -197,7 +199,7 @@ last re-check          14s ago</pre>
         </ul>
 
         <h3 id="updates" style="margin-top:44px;font-size:21px;font-weight:600;color:#EAB94A">Updates &amp; rollback</h3>
-        <p style="margin-top:14px;font-size:15.5px;line-height:1.7;color:#C6CCD8;text-wrap:pretty">The OS is delivered as a container-native image. An update fetches a new image and stages it for the next boot; updates never restart the computer on their own. After you restart into it, greenboot runs start-up checks. If they fail, or the new version fails before the desktop starts (a kernel panic or an early-boot error), the computer restarts, and after three failed boots it goes back to the previous version by itself. ArkaOS adds two fixes to greenboot 0.16.4: upstream never recorded which version to go back to, because the unit that records it was not stopped at shutdown; and GRUB’s boot counter is armed as soon as an update is staged, so an early failure restarts and falls back instead of waiting at a recovery screen. Tested in a VM on 11 October 2026: a deliberately broken update went back after three failed boots with nobody touching the computer, an update that could not start went back within about 30 seconds, a healthy update stayed installed across restarts, an update that failed to apply at shutdown left the current version in place instead of rolling it back, bootc rollback still went back by hand, and the test files in /home and /var were unchanged. This was tested in a VM, not on real hardware.</p>
+        <p style="margin-top:14px;font-size:15.5px;line-height:1.7;color:#C6CCD8;text-wrap:pretty">The OS is delivered as a container-native image. An update fetches a new image and stages it for the next boot; updates never restart the computer on their own. After you restart into it, greenboot runs start-up checks. If they fail, or the new version fails before the desktop starts (a kernel panic or an early-boot error), the computer restarts, and after three failed boots it goes back to the previous version by itself. ArkaOS adds two fixes to greenboot 0.16.4: upstream never recorded which version to go back to, because the unit that records it was not stopped at shutdown; and GRUB’s boot counter is armed as soon as an update is staged, so an early failure restarts and falls back instead of waiting at a recovery screen. Tested in a VM on 11 October 2026: a deliberately broken update went back after three failed boots with nobody touching the computer, an update that could not start went back within about 30 seconds, a healthy update stayed installed across restarts, an update that failed to apply at shutdown left the current version in place instead of rolling it back, bootc rollback still went back by hand, and the test files in /home and /var were unchanged. Tested in a VM. Going back after a failed health check was also seen on one laptop (12 October 2026); an update that doesn&rsquo;t start at all has been tested in a VM only.</p>
         <pre style="margin-top:18px;background:#0E1119;border:1px solid #1C2230;border-radius:9px;padding:18px;font-size:12.5px;line-height:1.9;color:#EEF1F6;overflow-x:auto">$ bootc upgrade          # stage the next image
 $ systemctl reboot       # boot into it
 $ bootc rollback         # go back to the previous version at the next boot</pre>

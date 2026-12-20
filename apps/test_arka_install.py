@@ -37,7 +37,8 @@ class Permissions(unittest.TestCase):
         self.assertIn("Read your Downloads folder", narrow)
         self.assertIn("Read and change your Documents folder", narrow)
         self.assertIn("Read the folder ~/Projects", narrow)
-        self.assertIn("Talk to 2 other services on the desktop bus", narrow)
+        self.assertIn("Talk to 2 other services on the desktop bus: "
+                      "org.freedesktop.Notifications, org.kde.StatusNotifierWatcher", narrow)
 
     def test_negated_permissions_are_not_listed(self):
         _, narrow = arka.parse_permissions(SAMPLE)
@@ -46,6 +47,125 @@ class Permissions(unittest.TestCase):
     def test_no_permissions(self):
         self.assertEqual(arka.parse_permissions(""), ([], []))
         self.assertIn("asks for no extra access", arka.describe("X", "", ""))
+
+    NO_ACCESS = "asks for no extra access"
+
+    def said(self, text):
+        """The description of an app with this metadata, and its two lists."""
+        return arka.describe("X", "", text), *arka.parse_permissions(text)
+
+    def test_only_talking_to_one_service_is_not_no_access(self):
+        text, wide, narrow = self.said("[Session Bus Policy]\norg.freedesktop.secrets=talk\n")
+        self.assertNotIn(self.NO_ACCESS, text)
+        self.assertEqual(narrow, ["Talk to 1 other service on the desktop bus: org.freedesktop.secrets"])
+
+    def test_the_whole_system_bus_is_broad_access(self):
+        text, wide, _ = self.said("[Context]\nsockets=system-bus;\n")
+        self.assertNotIn(self.NO_ACCESS, text)
+        self.assertEqual(wide, ["Talk to every service on the system bus, with no filter"])
+
+    def test_the_whole_session_bus_is_broad_access(self):
+        text, wide, _ = self.said("[Context]\nsockets=session-bus;\n")
+        self.assertNotIn(self.NO_ACCESS, text)
+        self.assertEqual(wide, ["Talk to every program and service on the desktop bus, with no filter"])
+
+    def test_a_system_bus_name_is_listed(self):
+        text, _, narrow = self.said("[System Bus Policy]\norg.freedesktop.UPower=talk\n")
+        self.assertNotIn(self.NO_ACCESS, text)
+        self.assertEqual(narrow, ["Talk to 1 other service on the system bus: org.freedesktop.UPower"])
+
+    def test_talking_to_flatpak_itself_is_broad_access(self):
+        text, wide, _ = self.said("[Session Bus Policy]\norg.freedesktop.Flatpak=talk\n")
+        self.assertNotIn(self.NO_ACCESS, text)
+        self.assertEqual(len(wide), 1)
+        self.assertIn("outside its sandbox", wide[0])
+        # The portal with a similar name is open to every app and is not the same thing.
+        _, wide, narrow = self.said("[Session Bus Policy]\norg.freedesktop.portal.Flatpak=talk\n")
+        self.assertEqual(wide, [])
+        self.assertEqual(len(narrow), 1)
+
+    def test_wildcard_names_are_broad_access(self):
+        for policy, expect in (("*=talk", "Talk to every service on the desktop bus"),
+                               ("org.kde.*=talk", "Talk to every service on the desktop bus whose name starts with org.kde."),
+                               ("org.kde.*=own", "Take the name of every service on the desktop bus whose name starts with org.kde.")):
+            text, wide, _ = self.said("[Session Bus Policy]\n" + policy + "\n")
+            self.assertNotIn(self.NO_ACCESS, text, policy)
+            self.assertEqual(wide, [expect])
+
+    def test_owning_and_seeing_a_name_are_listed(self):
+        text, _, narrow = self.said("[Session Bus Policy]\norg.example.A=own\norg.example.B=see\n")
+        self.assertNotIn(self.NO_ACCESS, text)
+        self.assertEqual(narrow, ["Take the name of 1 other service on the desktop bus: org.example.A",
+                                  "See 1 other service on the desktop bus: org.example.B"])
+
+    def test_a_hidden_name_alone_is_no_access(self):
+        text, wide, narrow = self.said("[Session Bus Policy]\norg.example.Hidden=none\n")
+        self.assertEqual((wide, narrow), ([], []))
+        self.assertIn(self.NO_ACCESS, text)
+
+    def test_the_session_folder_is_broad_access(self):
+        text, wide, _ = self.said("[Context]\nfilesystems=xdg-run/pipewire-0:ro;\n")
+        self.assertNotIn(self.NO_ACCESS, text)
+        self.assertEqual(len(wide), 1)
+        self.assertTrue(wide[0].startswith("Read pipewire-0 in your session folder"))
+
+    def test_every_documented_permission_has_plain_words(self):
+        # The names flatpak-metadata(5) lists for each key of [Context].
+        documented = {
+            "shared": "network ipc",
+            "sockets": "x11 wayland fallback-x11 pulseaudio session-bus system-bus ssh-auth pcsc cups "
+                       "gpg-agent inherit-wayland-socket",
+            "devices": "dri input usb kvm all shm",
+            "features": "devel multiarch bluetooth canbus per-app-dev-shm",
+            "filesystems": "home home/a host host-os host-etc host-root xdg-desktop xdg-documents xdg-download "
+                           "xdg-music xdg-pictures xdg-public-share xdg-videos xdg-templates xdg-documents/a "
+                           "xdg-cache xdg-config xdg-data xdg-cache/a xdg-config/a xdg-data/a xdg-run/a /a ~/a ~ "
+                           "home:ro home:rw ~/a:create",
+        }
+        for key, names in documented.items():
+            for name in names.split():
+                text, wide, narrow = self.said(f"[Context]\n{key}={name};\n")
+                self.assertNotIn(self.NO_ACCESS, text, name)
+                self.assertEqual(len(wide) + len(narrow), 1, name)
+                self.assertNotIn("no plain words", text, name)
+
+    def test_a_permission_without_plain_words_is_still_shown(self):
+        for body in ("[Context]\nsockets=brand-new;\n", "[Context]\nfilesystems=xdg-run;\n",
+                     "[Context]\nnew-key=1\n", "[Policy background]\nautostart=yes\n",
+                     "[Session Bus Policy]\norg.example.A=everything\n"):
+            text, wide, _ = self.said(body)
+            self.assertNotIn(self.NO_ACCESS, text, body)
+            self.assertEqual(len(wide), 1, body)
+            self.assertIn("no plain words", wide[0], body)
+
+    def test_other_permission_classes_are_listed(self):
+        for body in ("[Context]\npersistent=.myapp;\n", "[USB Devices]\nenumerable-devices=all;\n"):
+            text, wide, narrow = self.said(body)
+            self.assertNotIn(self.NO_ACCESS, text, body)
+            self.assertEqual(len(wide) + len(narrow), 1, body)
+
+    def test_a_private_home_is_worded_as_one(self):
+        _, _, narrow = self.said("[Context]\npersistent=.;\n")
+        self.assertEqual(narrow, ["Keep its own private home folder, apart from yours"])
+
+    def test_conditional_permissions_are_listed_and_a_never_true_one_is_not(self):
+        _, wide, narrow = self.said("[Context]\nsockets=wayland;if:x11:!has-wayland;if:pcsc:false;\n")
+        self.assertEqual(narrow, ["Show windows on your screen"])
+        self.assertEqual(len(wide), 1)
+        self.assertTrue(wide[0].endswith("(only in some sessions)"))
+
+    def test_parts_that_grant_nothing_are_no_access(self):
+        body = ("[Application]\nname=org.x.Y\nruntime=org.x.Platform/x86_64/1\n\n[Context]\nsockets=!x11;\n"
+                "unset-environment=FOO;\n\n[Environment]\nA=b\n\n[Extension org.x.Y.Plugin]\ndirectory=p\n\n[X-DConf]\nmigrate-path=/a/\n")
+        text, wide, narrow = self.said(body)
+        self.assertEqual((wide, narrow), ([], []))
+        self.assertIn(self.NO_ACCESS, text)
+
+    def test_an_unreadable_permission_list_is_not_no_access(self):
+        text, wide, _ = self.said("sockets=x11\n")
+        self.assertNotIn(self.NO_ACCESS, text)
+        self.assertEqual(len(wide), 1)
+        self.assertIn("unknown", wide[0])
 
     def test_description_says_what_the_list_is_not(self):
         text = arka.describe("VLC", "Plays video.", SAMPLE)

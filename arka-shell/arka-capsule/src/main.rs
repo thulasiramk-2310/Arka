@@ -744,7 +744,7 @@ fn explore_page(st: &S) -> adw::NavigationPage {
             .filter(|a| a.verified && a.icon.is_some() && a.released > 0 && !picked.contains(&a.id.to_lowercase()))
             .collect();
         recent.sort_by_key(|a| -a.released);
-        heading(&body, "New releases on Flathub", "From verified publishers, newest first");
+        heading(&body, "New releases on Flathub", "From publishers Flathub has verified, newest first");
         let g = grid(3);
         for a in recent.into_iter().take(9) {
             g.insert(&card(st, Some(a), &a.name, &a.summary, &a.id), -1);

@@ -97,6 +97,9 @@ impl Enforcement {
                     DNS_UNREACHABLE_TEXT.into()
                 } else if self.dns_offline {
                     DNS_OFFLINE_TEXT.into()
+                } else if self.dns_detail == "Unknown" {
+                    // arkad's own token for "could not read it"; shown to people as Unavailable.
+                    "Unavailable".into()
                 } else {
                     self.dns_detail.clone()
                 },
@@ -144,11 +147,13 @@ impl Level {
             Level::Critical => "security-low",
         }
     }
-    pub fn header(self, drifts_today: usize) -> String {
+    /// `drifts_recent` counts the times a setting stopped matching in the last 6 hours, the same window
+    /// that makes the level Warn. A drift can also be a check that timed out, so it is never called a change.
+    pub fn header(self, drifts_recent: usize) -> String {
         match self {
-            Level::Ok if drifts_today == 0 => "Privacy settings are in place".to_string(),
-            Level::Ok => format!("Privacy settings are in place, {drifts_today} put back today"),
-            Level::Warn => format!("A privacy setting was put back, {drifts_today} today"),
+            Level::Ok => "Privacy settings are in place".to_string(),
+            Level::Warn if drifts_recent <= 1 => "A privacy setting stopped matching in the last 6 hours".to_string(),
+            Level::Warn => format!("Privacy settings stopped matching {drifts_recent} times in the last 6 hours"),
             Level::Critical => "A privacy setting is off".to_string(),
         }
     }
@@ -278,7 +283,7 @@ impl Notifier {
         let critical = if is_down && lasted && !self.fired_this_episode && self.rate_ok(now) {
             Some(Notification {
                 summary: "A privacy setting isn't in place".to_string(),
-                body: format!("Not in place: {}. arkad will try to apply it again.", down.join(", ")),
+                body: format!("Not in place: {}. Privacy Dashboard shows it as Needs attention.", down.join(", ")),
                 critical: true,
             })
         } else {
@@ -542,8 +547,15 @@ mod tests {
         assert_eq!(Level::Ok.icon_name(), "security-high");
         assert_eq!(Level::Critical.icon_name(), "security-low");
         assert_eq!(Level::Ok.header(0), "Privacy settings are in place");
-        assert_eq!(Level::Ok.header(2), "Privacy settings are in place, 2 put back today");
-        assert_eq!(Level::Warn.header(1), "A privacy setting was put back, 1 today");
+        assert_eq!(Level::Ok.header(2), "Privacy settings are in place");
+        assert_eq!(Level::Warn.header(1), "A privacy setting stopped matching in the last 6 hours");
+        assert_eq!(Level::Warn.header(3), "Privacy settings stopped matching 3 times in the last 6 hours");
+        for n in 0..5 {
+            for l in [Level::Ok, Level::Warn, Level::Critical] {
+                let h = l.header(n);
+                assert!(!h.contains("put back") && !h.contains("changed") && !h.contains(" 0 "), "{h}");
+            }
+        }
         assert_eq!(Level::Critical.header(0), "A privacy setting is off");
     }
 

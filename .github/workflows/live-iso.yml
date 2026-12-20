@@ -63,7 +63,7 @@ jobs:
           sudo mount --bind /mnt/containers /var/lib/containers
           df -h / /mnt
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
 
       # When only tests/live-iso changed since an ISO this branch already built, test that
       # ISO instead of building the same one again (about 12 minutes instead of 33).
@@ -87,7 +87,7 @@ jobs:
 
       - name: Download that ISO
         if: steps.reuse.outputs.run != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (v4.3.0)
         with:
           name: arkaos-live-iso
           path: /mnt/out
@@ -114,8 +114,10 @@ jobs:
             *) echo "Not a test/* branch: building the image here."; exit 0 ;;
           esac
           for i in $(seq 1 20); do
-            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/image.yml/runs?head_sha=$GITHUB_SHA&per_page=1" \
-                  --jq '.workflow_runs[0].id // empty')
+            # Only this branch's push run hands the image over: a pull request, a schedule or a
+            # main run on the same commit does not (env.GITHUB_REF_NAME is visible to gh's --jq).
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/image.yml/runs?head_sha=$GITHUB_SHA&per_page=10" \
+                  --jq '[.workflow_runs[] | select(.event == "push" and .head_branch == env.GITHUB_REF_NAME)][0].id // empty')
             [ -n "$run" ] && break
             sleep 15
           done
@@ -145,7 +147,7 @@ jobs:
 
       - name: Download the image
         if: steps.reuse.outputs.run == '' && steps.image.outputs.run != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (v4.3.0)
         with:
           name: arka-build-image
           path: /mnt/handoff
@@ -203,7 +205,7 @@ jobs:
       # earlier ISO it is uploaded again, so the test jobs always take it from here.
       - name: Keep the ISO
         if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (v4.6.2)
         with:
           name: arkaos-live-iso
           path: /mnt/out/
@@ -229,10 +231,10 @@ jobs:
           sudo chown "$USER" /mnt/out
           df -h / /mnt
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
 
       - name: Download the ISO
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (v4.3.0)
         with:
           name: arkaos-live-iso
           path: /mnt/out
@@ -275,7 +277,7 @@ jobs:
 
       - name: Keep the test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (v4.6.2)
         with:
           name: live-iso-test-${{ matrix.layout }}
           path: /mnt/test-out/

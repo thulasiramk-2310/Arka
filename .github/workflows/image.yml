@@ -4,10 +4,14 @@ name: Image
 # downloads only what changed, signs it, and publishes it to
 # ghcr.io/thulasiramk-2310/arka. Installed systems only accept images signed
 # with the key whose public half is cosign.pub (see containers/).
+# Two signing keys, kept in two GitHub environments: "release" (master only) holds
+# the production key; "candidate" (test/** only) holds a test key whose public half
+# is the repo variable CANDIDATE_PUB. Candidate images are signed with that test key,
+# which installed machines refuse: their policy trusts only cosign.pub.
 
 on:
   push:
-    # test/* branches are built and checked but never published.
+    # test/* branches publish only candidate tags, signed with the candidate key.
     branches: [master, "test/**"]
     paths-ignore:
       - "docs/**"
@@ -33,6 +37,9 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
+    # master -> release, test/** -> candidate, anything else (other branches)
+    # -> no environment, so no signing key is reachable.
+    environment: ${{ github.ref == 'refs/heads/master' && 'release' || (startsWith(github.ref, 'refs/heads/test/') && 'candidate' || '') }}
     steps:
       - name: Refuse to publish without the signing key
         if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/test/')
@@ -51,7 +58,7 @@ jobs:
           sudo mount --bind /mnt/containers /var/lib/containers
           df -h / /mnt
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
 
       - name: Build
         run: |
@@ -73,7 +80,7 @@ jobs:
 
       - name: Keep the image for the Live ISO workflow
         if: startsWith(github.ref, 'refs/heads/test/')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (v4.6.2)
         with:
           name: arka-build-image
           path: /mnt/handoff/arka-build.tar
@@ -121,7 +128,8 @@ jobs:
 
       # test/* branches publish only to the candidate tags, never to latest, so an image can be made
       # into a disk (Stick image, tag: candidate) and booted before it is merged. Installed machines
-      # follow latest and never move to a candidate on their own.
+      # follow latest and never move to a candidate on their own, and refuse one: candidates carry
+      # the candidate key's signature.
       - name: Push candidate
         if: startsWith(github.ref, 'refs/heads/test/')
         env:
@@ -132,24 +140,47 @@ jobs:
           sudo skopeo copy --preserve-digests oci:/var/lib/containers/chunked "docker://$IMAGE:candidate-${GITHUB_SHA::7}"
           echo "DIGEST=$(sudo cat digest)" >> "$GITHUB_ENV"
 
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3 (v3.9.1)
         if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/test/')
         with:
           cosign-release: v2.4.1
 
+      # master is signed with the production key (environment release) and verified against
+      # cosign.pub. test/** is signed with the candidate test key (environment candidate)
+      # and verified against CANDIDATE_PUB; installed machines refuse such an image. If the
+      # production key ever ends up in the candidate environment, the job stops before signing.
       - name: Sign and verify
         if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/test/')
         env:
           COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
-          COSIGN_PASSWORD: ""
+          COSIGN_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          CANDIDATE_PUB: ${{ vars.CANDIDATE_PUB }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          fp() { openssl pkey -pubin -outform DER | sha256sum; }
+          verify_key=cosign.pub
+          if [[ $GITHUB_REF == refs/heads/test/* ]]; then
+            if [ -z "$CANDIDATE_PUB" ]; then
+              echo "::error::CANDIDATE_PUB is not set; cannot verify a candidate signature"
+              exit 1
+            fi
+            printf '%s\n' "$CANDIDATE_PUB" > "$RUNNER_TEMP/candidate.pub"
+            verify_key="$RUNNER_TEMP/candidate.pub"
+            cand_fp=$(cosign public-key --key env://COSIGN_PRIVATE_KEY | fp)
+            prod_fp=$(fp < cosign.pub)
+            empty_fp=$(printf '' | sha256sum)
+            [ "$cand_fp" != "$empty_fp" ] || { echo "::error::could not read the candidate key"; exit 1; }
+            [ "$cand_fp" != "$prod_fp" ] || { echo "::error::the production signing key is in the candidate environment; refusing to sign"; exit 1; }
+          fi
           cosign login ghcr.io -u "${{ github.actor }}" -p "$TOKEN"
+          signed=0
           for try in 1 2 3; do
-            cosign sign -y --key env://COSIGN_PRIVATE_KEY "$IMAGE@$DIGEST" && break
+            if cosign sign -y --key env://COSIGN_PRIVATE_KEY "$IMAGE@$DIGEST"; then signed=1; break; fi
             echo "signing failed (try $try)"; sleep 60
           done
-          cosign verify --key cosign.pub "$IMAGE@$DIGEST" > /dev/null
+          [ "$signed" = 1 ] || { echo "::error::signing failed"; exit 1; }
+          cosign verify --key "$verify_key" "$IMAGE@$DIGEST" > /dev/null
           echo "Signed: $IMAGE@$DIGEST"
 
       - name: Publish the signed image

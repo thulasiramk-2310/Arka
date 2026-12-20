@@ -263,7 +263,7 @@ fn value_row(title: &str, icon: &str) -> (adw::ActionRow, gtk4::Label) {
 fn build_health_group() -> (adw::PreferencesGroup, HealthRows) {
     let group = adw::PreferencesGroup::new();
     group.set_title("System Health");
-    group.set_description(Some("Your machine's reliability — watched locally, shared with no one"));
+    group.set_description(Some("Your computer's reliability, measured on this computer. ArkaOS doesn't send it anywhere."));
 
     let verdict = adw::ActionRow::new();
     verdict.set_title("Checking system health…");
@@ -351,9 +351,9 @@ fn apply_health(r: &crate::state::ReliabilityState, rows: &HealthRows) {
     // When the numbers above were taken, so they are never mistaken for "right now".
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     rows.group.set_description(Some(&if r.sampled_at > 0 && r.sampled_at <= now {
-        format!("Your machine's reliability, watched locally and shared with no one. Sampled {}.", ago(now - r.sampled_at))
+        format!("Your computer's reliability, measured on this computer. ArkaOS doesn't send it anywhere. Sampled {}.", ago(now - r.sampled_at))
     } else {
-        "Your machine's reliability, watched locally and shared with no one.".to_string()
+        "Your computer's reliability, measured on this computer. ArkaOS doesn't send it anywhere.".to_string()
     }));
 
     // Predictions are a HEURISTIC — always framed as *possible*, never certain.
@@ -470,7 +470,7 @@ fn weekly_report_card(all: &[LogEvent]) -> adw::PreferencesGroup {
         ),
         (
             "Recovery events",
-            "A setting was put back",
+            "A setting matched again",
             recovered.to_string(),
             "view-refresh-symbolic",
         ),
@@ -701,7 +701,7 @@ pub fn build(
     // ── Activity ─────────────────────────────────────────────────────────────
     let timeline_content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     populate_timeline(&timeline_content);
-    let activity = page("Activity", "What ArkaOS recorded on this computer. Nothing here leaves it.", &timeline_content);
+    let activity = page("Activity", "What ArkaOS recorded on this computer. It stays here: ArkaOS doesn't send it anywhere.", &timeline_content);
 
     // ── Health (arka-pulse: read-only, estimates labelled as such) ───────────
     let (health_group, health_rows) = build_health_group();
@@ -1026,7 +1026,7 @@ fn apply_updates(r: Result<(UpdateStatus, std::time::SystemTime), String>, vals:
                 None => "It shows what is installed on this computer; it does not check the internet.".to_string(),
             });
             let ver = |d: &arka_update::status::Deployment| {
-                d.version.clone().or_else(|| d.image.clone()).unwrap_or_else(|| "Unknown".into())
+                d.version.clone().or_else(|| d.image.clone()).unwrap_or_else(|| "Unavailable".into())
             };
             vals[0].set_text(&ver(&u.installed));
             vals[1].set_text(&match &u.staged {
