@@ -22,6 +22,9 @@ mod config;
 mod devices;
 mod dock;
 mod glass;
+// the compositor's spring, shared by path so both move the same way
+#[path = "../../src/motion.rs"]
+mod motion;
 mod network;
 mod panels;
 #[path = "../../common/accessibility.rs"]
@@ -913,7 +916,7 @@ fn build(app: &gtk::Application) {
             settings.set_gtk_enable_animations(false);
         }
     }
-    let motion = settings.is_none_or(|settings| settings.is_gtk_enable_animations());
+    let motion = settings.is_none_or(|settings| settings.is_gtk_enable_animations()) && !motion::reduced_motion();
 
     // ───── The desktop: wallpaper and the home view, under the windows ─────
     let desk = layer_window(app, "desk", Layer::Background);
@@ -1185,23 +1188,36 @@ fn build(app: &gtk::Application) {
     let wind: Rc<dyn Fn(f64, f64)> = {
         let (sweep, ring) = (sweep.clone(), ring.clone());
         let running: Rc<RefCell<Option<gtk::TickCallbackId>>> = Rc::new(RefCell::new(None));
-        Rc::new(move |to: f64, ms: f64| {
+        // the line's speed is kept between moves, so winding back mid-way does not lurch
+        let speed = Rc::new(Cell::new(0.0f64));
+        Rc::new(move |to: f64, _ms: f64| {
             if let Some(old) = running.borrow_mut().take() {
                 old.remove();
             }
-            let ms = if motion { ms } else { 0.0 };
-            let from = sweep.get();
-            // one step per screen refresh, timed by the frame clock, so the line moves evenly
-            let started: Cell<Option<i64>> = Cell::new(None);
-            let (sweep, slot) = (sweep.clone(), running.clone());
+            if !motion {
+                sweep.set(to);
+                speed.set(0.0);
+                ring.queue_draw();
+                return;
+            }
+            // drawing round: Gentle; folding back: Quick. One step per screen refresh, by the frame clock
+            let preset = if to >= sweep.get() { motion::GENTLE } else { motion::QUICK };
+            let last: Cell<Option<i64>> = Cell::new(None);
+            let (sweep, speed, slot) = (sweep.clone(), speed.clone(), running.clone());
             let id = ring.add_tick_callback(move |ring, clock| {
                 let now = clock.frame_time();
-                let begin = *started.get().get_or_insert(now);
-                started.set(Some(begin));
-                let t = if ms <= 0.0 { 1.0 } else { ((now - begin) as f64 / 1000.0 / ms).min(1.0) };
-                sweep.set(from + (to - from) * (0.5 - 0.5 * (std::f64::consts::PI * t).cos()));
+                let dt = last.get().map_or(0.0, |before| (now - before) as f64 / 1_000_000.0);
+                last.set(Some(now));
+                let mut spring = motion::Spring { x: sweep.get(), v: speed.get() };
+                spring.step(to, preset, dt);
+                let arrived = spring.at_rest(to, preset, 0.001);
+                if arrived {
+                    spring = motion::Spring::at(to);
+                }
+                sweep.set(spring.x);
+                speed.set(spring.v);
                 ring.queue_draw();
-                if t >= 1.0 {
+                if arrived {
                     slot.borrow_mut().take();
                     glib::ControlFlow::Break
                 } else {
@@ -1345,9 +1361,8 @@ fn build(app: &gtk::Application) {
             // draw in screen coordinates; the box only limits what is painted
             cr.translate(-ctx.screen_x(BODY_BOX.0).round(), -(BODY_BOX.1 * k + ctx.oy).round());
             let (w, h) = (width, height);
-            // ease out with a slight overshoot, so the panel settles rather than stops
-            let t = p - 1.0;
-            let grow = 1.0 + 2.2 * t.powi(3) + 1.2 * t.powi(2);
+            // the spring that drives `p` already eases out; no second curve here
+            let grow = p;
             cr.push_group();
             // design pixels: the lobe (centre, radius), the body's box and corners, the fillet
             let (dx, dy) = (ctx.screen_x(0.0), ctx.oy);
@@ -1402,31 +1417,38 @@ fn build(app: &gtk::Application) {
     ctx.put(&overlay, &body, BODY_BOX.0, BODY_BOX.1);
     // shut, only the round button is left: a clean circle
     let body_motion: Rc<RefCell<Option<gtk::TickCallbackId>>> = Rc::new(RefCell::new(None));
+    let body_speed = Rc::new(Cell::new(0.0f64));
     let move_body = {
-        let (body, share, running) = (body.clone(), body_share.clone(), body_motion.clone());
+        let (body, share, running, speed) = (body.clone(), body_share.clone(), body_motion.clone(), body_speed.clone());
         Rc::new(move |open: bool| {
             if let Some(id) = running.borrow_mut().take() {
                 id.remove();
             }
-            let (from, to) = (share.get(), if open { 1.0 } else { 0.0 });
-            let length = if open { 240.0 } else { 150.0 } * (to - from).abs();
-            if !motion || length < 1.0 {
+            let to = if open { 1.0 } else { 0.0 };
+            if !motion || (share.get() - to).abs() < 0.001 {
                 share.set(to);
+                speed.set(0.0);
                 body.queue_draw();
                 return;
             }
-            // one step per screen refresh, timed by the frame clock (a 16 ms timer drifts against
-            // the display and stutters)
-            let started: Cell<Option<i64>> = Cell::new(None);
-            let (share2, running2) = (share.clone(), running.clone());
-            let id = body.add_tick_callback(move |body2, clock| {
+            // opening: Standard; shutting draws back in, quicker: Quick. Speed carries over a reversal.
+            let preset = if open { motion::STANDARD } else { motion::QUICK };
+            let last: Cell<Option<i64>> = Cell::new(None);
+            let (share2, speed2, running2) = (share.clone(), speed.clone(), running.clone());
+            let id = body.add_tick_callback(move |body, clock| {
                 let now = clock.frame_time();
-                let begin = *started.get().get_or_insert(now);
-                started.set(Some(begin));
-                let t = ((now - begin) as f64 / 1000.0 / length).min(1.0);
-                share2.set(from + (to - from) * t);
-                body2.queue_draw();
-                if t >= 1.0 {
+                let dt = last.get().map_or(0.0, |before| (now - before) as f64 / 1_000_000.0);
+                last.set(Some(now));
+                let mut spring = motion::Spring { x: share2.get(), v: speed2.get() };
+                spring.step(to, preset, dt);
+                let arrived = spring.at_rest(to, preset, 0.001);
+                if arrived {
+                    spring = motion::Spring::at(to);
+                }
+                share2.set(spring.x.clamp(0.0, 1.0));
+                speed2.set(spring.v);
+                body.queue_draw();
+                if arrived {
                     running2.borrow_mut().take();
                     glib::ControlFlow::Break
                 } else {
