@@ -176,18 +176,20 @@ Hardware                x86_64 · UEFI</pre>
 
         <h3 id="arkad" style="margin-top:44px;font-size:21px;font-weight:600;color:#4DB491">arkad · privacy daemon</h3>
         <p style="margin-top:14px;font-size:15.5px;line-height:1.7;color:#C6CCD8;text-wrap:pretty">A system service that applies a fixed privacy state at boot and re-checks it while the machine runs. If a setting stops matching, arkad tries to apply it again, and the Privacy Dashboard marks it Needs attention until it is back.</p>
-        <pre style="margin-top:18px;background:#0E1119;border:1px solid #1C2230;border-radius:9px;padding:18px;font-size:12.5px;line-height:1.9;color:#EEF1F6;overflow-x:auto">$ arkactl status
-arkad                  enforcing
-mac-address            randomized
-dns                    dot · 9.9.9.9 (quad9)
-hostname               masked
-ipv6                   privacy addresses
-browser-sandbox        bubblewrap · firefox
-last re-check          14s ago</pre>
+        <p style="margin-top:14px;font-size:14.5px;line-height:1.65;color:#8B93A3">Its state can be read from the system bus. This is the output from the ArkaOS image 44.20261218.0 on a test laptop (Intel i5-10210U) on 20 December 2026:</p>
+        <pre style="margin-top:18px;background:#0E1119;border:1px solid #1C2230;border-radius:9px;padding:18px;font-size:12.5px;line-height:1.9;color:#EEF1F6;overflow-x:auto">$ busctl get-property org.arka.arkad /org/arka/arkad \
+    org.arka.arkad DnsStatus MacRandomization HostnamePrivacy Ipv6Privacy Firewall BrowserSandbox
+s "Encrypted"
+b true
+b true
+b true
+b false
+s "Ephemeral"</pre>
+        <p style="margin-top:14px;font-size:14.5px;line-height:1.65;color:#8B93A3">Firewall reads false here because SSH had been opened on this laptop for the test; the Privacy Dashboard shows it as Needs attention.</p>
         <p style="margin-top:14px;font-size:14.5px;line-height:1.65;color:#8B93A3">What this does not do: it does not hide your IP address from sites you visit, and DNS-over-TLS moves your resolution to Quad9 rather than making it unobservable.</p>
 
         <h3 id="pulse" style="margin-top:44px;font-size:21px;font-weight:600;color:#54D6C6">arka-pulse · reliability layer</h3>
-        <p style="margin-top:14px;font-size:15.5px;line-height:1.7;color:#C6CCD8;text-wrap:pretty">Local reliability monitoring and prediction. Currently focused on telemetry, detection, prediction and verification; recovery actions remain constrained and experimental. Nothing is sent off the device.</p>
+        <p style="margin-top:14px;font-size:15.5px;line-height:1.7;color:#C6CCD8;text-wrap:pretty">Local reliability monitoring and prediction. Currently focused on telemetry, detection, prediction and verification; recovery actions remain constrained and experimental. The arka-pulsed service runs without network access (systemd PrivateNetwork=yes, local sockets only), so it has no way to send its readings off the device.</p>
         <ul style="margin-top:18px;display:flex;flex-direction:column;gap:12px;font-size:15px;line-height:1.6;color:#8B93A3">
           <li style="display:flex;gap:12px"><span style="color:#4DB491;font-family:'JetBrains Mono',monospace">●</span><span><strong style="color:#EEF1F6;font-weight:600">Telemetry</strong> — disk, memory, thermals, service failures, journal patterns, collected locally.</span></li>
           <li style="display:flex;gap:12px"><span style="color:#4DB491;font-family:'JetBrains Mono',monospace">●</span><span><strong style="color:#EEF1F6;font-weight:600">Detection</strong> — degradation surfaced with the signal that triggered it.</span></li>
