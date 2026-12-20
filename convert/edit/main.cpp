@@ -29,6 +29,8 @@
 #include <QQuickImageProvider>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QQuickItem>
+#include <QImage>
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -325,6 +327,13 @@ public:
         m_preview->start(QStringLiteral("arka-convert"), {QStringLiteral("--frame"), m_file, QString::number(t, 'f', 3), out});
     }
 
+    // Settings > Reduce motion writes AnimationDurationFactor = 0: the details panel then only fades.
+    Q_INVOKABLE bool reduceMotion() const
+    {
+        QSettings kde(QDir::homePath() + QStringLiteral("/.config/kdeglobals"), QSettings::IniFormat);
+        return kde.value(QStringLiteral("KDE/AnimationDurationFactor"), 1).toDouble() <= 0.0;
+    }
+
     Q_INVOKABLE bool dark() const
     {
         QFile f(QDir::homePath() + QStringLiteral("/.config/arka-look"));
@@ -431,6 +440,7 @@ int main(int argc, char **argv)
         QIcon::setThemeName(edit.dark() ? QStringLiteral("breeze-dark") : QStringLiteral("breeze"));
 
     QQmlApplicationEngine engine;
+    engine.addImportPath(QStringLiteral(":/"));   // org.arka.motion, compiled in (arka-motion)
     engine.addImageProvider(QStringLiteral("icon"), new IconProvider);
     engine.rootContext()->setContextProperty(QStringLiteral("edit"), &edit);
     engine.load(QUrl(QStringLiteral("qrc:/Edit.qml")));
@@ -489,6 +499,28 @@ int main(int argc, char **argv)
             const auto buttons = f[0] == "r" ? Qt::NoButton : Qt::LeftButton;
             QMouseEvent ev(type, p, p, window->mapToGlobal(p), Qt::LeftButton, buttons, Qt::NoModifier);
             QCoreApplication::sendEvent(window, &ev);
+        });
+    }
+    // For testing the details panel's slide without a screen: ARKA_EDIT_SLIDE_DIR=DIR toggles the panel after the
+    // window is up, then every 16 ms (60 Hz) saves the window as DIR/fNNN.png and appends the picture area's
+    // right edge (window pixels) to DIR/frames.txt, for 60 frames, then quits.
+    const QString slideDir = qEnvironmentVariable("ARKA_EDIT_SLIDE_DIR");
+    if (!slideDir.isEmpty()) {
+        auto *slot = window->findChild<QQuickItem *>(QStringLiteral("inspectorSlot"));
+        auto *n = new int(0);
+        QTimer::singleShot(900, [window, slot, &edit, slideDir, n] {
+            auto *log = new QFile(slideDir + QStringLiteral("/frames.txt"));
+            log->open(QIODevice::WriteOnly | QIODevice::Text);
+            edit.setInspectorOpen(!edit.inspectorOpen());
+            auto *tick = new QTimer(window);
+            tick->setInterval(16);
+            QObject::connect(tick, &QTimer::timeout, window, [window, slot, log, slideDir, n] {
+                const QImage img = window->grabWindow();
+                img.save(QStringLiteral("%1/f%2.png").arg(slideDir).arg(*n, 3, 10, QLatin1Char('0')));
+                log->write(QStringLiteral("%1 %2 %3\n").arg(*n).arg(window->width() - slot->width()).arg(img.width()).toUtf8());
+                if (++*n >= 60) { log->close(); QGuiApplication::quit(); }
+            });
+            tick->start();
         });
     }
     const QString shot = qEnvironmentVariable("ARKA_EDIT_SCREENSHOT");

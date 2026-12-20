@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Dialogs
+import org.arka.motion
 
 Window {
     id: win
@@ -414,12 +415,29 @@ Window {
         Accessible.name: edit.inspectorOpen ? "Hide details" : "Show details"
         Accessible.onPressAction: edit.inspectorOpen = !edit.inspectorOpen
     }
+    // The details panel and the picture area move together on ONE spring (`slide`, 280 = closed, 0 = open): the
+    // panel slides over by that much and the picture area gives up exactly that much room, so no frame shows a gap
+    // between them.
+    Item {
+        id: inspectorSlot
+        objectName: "inspectorSlot"
+        anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+        width: 280 - slide.value
+    }
+    Spring {
+        id: slide
+        epsilon: 0.25
+        reduced: typeof edit.reduceMotion === "function" && edit.reduceMotion()
+        Component.onCompleted: snapTo(edit.inspectorOpen ? 0 : 280)
+    }
+    Connections { target: edit; function onInspectorOpenChanged() { slide.go(edit.inspectorOpen ? 0 : 280, "standard") } }
     Rectangle {
         id: inspector
         anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
-        width: edit.inspectorOpen ? 280 : 0
-        Behavior on width { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-        clip: true
+        width: 280
+        visible: edit.inspectorOpen || slide.running
+        opacity: slide.reduced ? (edit.inspectorOpen ? slide.fade : 1 - slide.fade) : 1
+        transform: Translate { x: slide.reduced ? 0 : slide.value }
         color: win.panel
         HoverHandler { id: inspectorHover }
         Rectangle { anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: 1; color: win.line }
@@ -623,7 +641,7 @@ Window {
     // ---- zoom, for the picture tools: on the title's line, away from every handle on the picture
     Row {
         visible: win.picTool && win.imgSize.width > 0
-        anchors { right: inspector.left; top: parent.top; rightMargin: edit.inspectorOpen ? 16 : 76; topMargin: 20 }
+        anchors { right: inspectorSlot.left; top: parent.top; rightMargin: edit.inspectorOpen ? 16 : 76; topMargin: 20 }
         spacing: 6
         // Before zooming in: the scale as words and "+" (a dimmed "−" and "Fit" looked broken; "+" alone was unclear).
         Text { textFormat: Text.PlainText; visible: stage.zoom <= 1; anchors.verticalCenter: parent.verticalCenter
@@ -648,7 +666,7 @@ Window {
     // ---- header, as ArkaOS's own apps have it: a serif title, then what to do in plain words
     Column {
         id: heading
-        anchors { left: parent.left; right: inspector.left; top: parent.top; leftMargin: 16; rightMargin: 64; topMargin: 18 }
+        anchors { left: parent.left; right: inspectorSlot.left; top: parent.top; leftMargin: 16; rightMargin: 64; topMargin: 18 }
         spacing: 4
         bottomPadding: 6
         Text { textFormat: Text.PlainText
@@ -689,7 +707,7 @@ Window {
         // The stage reaches 16 px past the picture on every side, so a corner
         // handle that sits on the picture's edge is wholly inside the area that
         // takes mouse events (Qt delivers none outside an item's parent).
-        anchors { left: parent.left; right: inspector.left; top: heading.bottom; bottom: controls.top; topMargin: 12 }
+        anchors { left: parent.left; right: inspectorSlot.left; top: heading.bottom; bottom: controls.top; topMargin: 12 }
 
         clip: true      // a zoomed picture stays inside its area
         Rectangle {   // a hairline and a soft shadow at the picture's edge (a white page on a light canvas had none)
@@ -1084,7 +1102,7 @@ Window {
     Item {
         id: bgStage
         visible: edit.tool === "background"
-        anchors { left: parent.left; right: inspector.left; top: heading.bottom; bottom: controls.top; margins: 16 }
+        anchors { left: parent.left; right: inspectorSlot.left; top: heading.bottom; bottom: controls.top; margins: 16 }
         readonly property real full: Math.max(1, win.imgSize.width + 2 * win.padding)
         readonly property real fullH: Math.max(1, win.imgSize.height + 2 * win.padding)
         readonly property real s: Math.min(width / full, height / fullH)
@@ -1115,7 +1133,7 @@ Window {
     Item {
         id: trimStage
         visible: win.timeTool
-        anchors { left: parent.left; right: inspector.left; top: heading.bottom; bottom: controls.top; margins: 16 }
+        anchors { left: parent.left; right: inspectorSlot.left; top: heading.bottom; bottom: controls.top; margins: 16 }
         Column {
             id: timeCol
             anchors { top: parent.top; horizontalCenter: parent.horizontalCenter; topMargin: 8 }
@@ -1365,7 +1383,7 @@ Window {
     // ---- controls
     Rectangle {
         id: controls
-        anchors { left: parent.left; right: inspector.left; bottom: parent.bottom }
+        anchors { left: parent.left; right: inspectorSlot.left; bottom: parent.bottom }
         // The tool's own controls on top, then a footer row with Cancel and the main button.
         readonly property int footer: 64
         height: footer + (edit.tool === "annotate" ? annotSwatches.y + annotSwatches.height + 16 : 0) + (({ background: 116, trim: 100, split: 96, snapshot: 96, bleep: 140, annotate: 0, crop: 100,
