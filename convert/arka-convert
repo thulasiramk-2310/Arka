@@ -322,8 +322,10 @@ def sandbox_prefix(scratch, private_tmp=False, inputs=()):
     home = os.environ.get("HOME", "")
     extra = ()
     if home.startswith("/"):
-        extra = tuple(dict.fromkeys(h for h in (os.path.normpath(home), os.path.realpath(home))
-                                    if h not in ("/", "/var", "/run", "/tmp") and not (h + "/").startswith(SYSTEM_DIRS)))
+        # normpath keeps a leading "//"; "/" + the rest folds it so "//" counts as "/".
+        extra = tuple(dict.fromkeys("/" + h.lstrip("/") for h in (os.path.normpath(home), os.path.realpath(home))
+                                    if "/" + h.lstrip("/") not in ("/", "/var", "/run", "/tmp")
+                                    and not ("/" + h.lstrip("/") + "/").startswith(SYSTEM_DIRS)))
     for d in (*USER_DATA_DIRS, *extra):
         # A link such as /home -> var/home is hidden through its target.
         if os.path.isdir(d) and not os.path.islink(d):
@@ -388,8 +390,8 @@ def write_problem(e, folder):
 
 
 # The programs this script runs inside the sandbox.
-SANDBOX_TOOLS = frozenset({"ffmpeg", "gs", "mat2", "pdfseparate", "pdftoppm", "pdftotext", "pdfunite", "soffice",
-                           "tesseract", "zip", "7z", "python3", os.path.basename(sys.executable)})
+SANDBOX_TOOLS = frozenset({"ffmpeg", "ffprobe", "gs", "mat2", "pdfinfo", "pdfseparate", "pdftoppm", "pdftotext",
+                           "pdfunite", "soffice", "tesseract", "xpstopdf"})
 
 
 def explain(e):

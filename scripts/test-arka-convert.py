@@ -2122,6 +2122,26 @@ if drive and os.path.realpath(os.getcwd()).startswith(os.path.realpath(drive)):
         self.assertEqual(r.returncode, 1)
         self.assertIn("Couldn't merge", r.stderr)
 
+    def test_the_home_folder_is_hidden_wherever_it_is_but_never_a_system_folder(self):
+        import os, tempfile
+        from unittest import mock
+        mod = load_script()
+
+        def hidden(home):
+            with mock.patch.dict(os.environ, {"HOME": home}):
+                args = mod.sandbox_prefix("/tmp/scratch-for-test")
+            return {args[i + 1] for i, a in enumerate(args) if a == "--tmpfs"} - {"/run", "/tmp", *mod.USER_DATA_DIRS}
+
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(d, "real-home")
+            os.mkdir(real)
+            link = os.path.join(d, "link-home")
+            os.symlink(real, link)
+            self.assertEqual(hidden(real), {real})
+            self.assertIn(real, hidden(link), "a home that is a link is hidden through its target")
+        for home in ("", "relative/home", "/", "//", "/usr", "/usr/", "/etc", "/proc", "/var", "/var/", "/run"):
+            self.assertEqual(hidden(home), set(), home)
+
     def test_each_error_gets_its_own_honest_wording(self):
         import errno
         from unittest import mock
@@ -2129,6 +2149,8 @@ if drive and os.path.realpath(os.getcwd()).startswith(os.path.realpath(drive)):
         self.assertEqual(mod.explain(RuntimeError("bwrap: No permissions to create new namespace")), "the sandbox could not start")
         self.assertEqual(mod.explain(RuntimeError("bwrap: execvp mat2: No such file or directory")),
                          "the tool it needs (mat2) could not be found")
+        self.assertEqual(mod.explain(RuntimeError("bwrap: execvp xpstopdf: No such file or directory")),
+                         "the tool it needs (xpstopdf) could not be found")
         # A made-up line (it can come from a crafted file) is never reworded as advice.
         self.assertNotIn("tool it needs", mod.explain(RuntimeError("bwrap: execvp rm -rf ~: No such file or directory")))
         self.assertEqual(mod.explain(PermissionError(errno.EPERM, "Operation not permitted")), "permission was refused for this change")
