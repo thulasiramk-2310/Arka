@@ -52,10 +52,12 @@ is moved out of it afterwards. If bubblewrap is missing nothing is converted.
 Used by the "Convert to" entry in the Dolphin right-click menu.
 """
 
+import errno
 import os
 import re
 from pathlib import Path
 import shutil
+import stat
 import signal
 import subprocess
 import sys
@@ -284,11 +286,16 @@ def files_in(scratch, cmd):
     """The existing files a command names as arguments outside its scratch folder and the system: what the
     converter has to read in place. Relative names are relative to scratch, where the sandbox starts."""
     scratch_real = os.path.realpath(scratch)
+    scratch_names = {os.path.normpath(os.path.abspath(scratch)), scratch_real}
     found = []
     for arg in cmd:
         if not arg or arg.startswith("-") or "\0" in arg:
             continue
         path = os.path.normpath(os.path.join(scratch, arg))
+        # A name inside the scratch folder is already visible there. It is never bound from its target: a
+        # converter may have left a link in it (even a relative one) that points at somebody's file.
+        if any(path == n or path.startswith(n + os.sep) for n in scratch_names):
+            continue
         real = os.path.realpath(path)
         if real == scratch_real or real.startswith(scratch_real + os.sep) or path.startswith(SYSTEM_DIRS):
             continue
@@ -310,7 +317,14 @@ def sandbox_prefix(scratch, private_tmp=False, inputs=()):
     if not bwrap:
         raise RuntimeError("the sandbox (bubblewrap) is not installed")
     hidden = []
-    for d in USER_DATA_DIRS:
+    # The real home is hidden wherever it is (a job container may keep it in /github/home or the like).
+    # A home that is a link is hidden through its target too; a home set to a system folder is not hidden.
+    home = os.environ.get("HOME", "")
+    extra = ()
+    if home.startswith("/"):
+        extra = tuple(dict.fromkeys(h for h in (os.path.normpath(home), os.path.realpath(home))
+                                    if h not in ("/", "/var", "/run", "/tmp") and not (h + "/").startswith(SYSTEM_DIRS)))
+    for d in (*USER_DATA_DIRS, *extra):
         # A link such as /home -> var/home is hidden through its target.
         if os.path.isdir(d) and not os.path.islink(d):
             hidden += ["--tmpfs", d]
@@ -321,6 +335,8 @@ def sandbox_prefix(scratch, private_tmp=False, inputs=()):
     # tmpfs mounts come first: whatever is bound beneath them has to be bound after.
     return [bwrap, "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent",
             "--unshare-uts", "--unshare-cgroup-try",
+            # As root bubblewrap keeps every capability unless told otherwise.
+            "--cap-drop", "ALL",
             "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
             "--tmpfs", "/run", "--tmpfs", "/tmp", *hidden,
             "--bind", str(scratch), str(scratch), *binds,
@@ -333,10 +349,209 @@ def boxed(scratch, cmd):
     return sandbox_prefix(scratch, inputs=files_in(scratch, cmd)) + cmd
 
 
+FAT_FS = ("vfat", "exfat", "msdos")
+
+
+def fs_type(folder):
+    """The file system a folder is on, from /proc/self/mountinfo ("" when unknown)."""
+    try:
+        real = os.path.realpath(folder)
+        best, kind = "", ""
+        with open("/proc/self/mountinfo") as f:
+            for line in f:
+                head, _, tail = line.partition(" - ")
+                fields = head.split()
+                mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
+                if (real == mount or real.startswith(mount.rstrip("/") + "/")) and len(mount) >= len(best):
+                    best, kind = mount, tail.split()[0]
+        return kind
+    except (OSError, IndexError):
+        return ""
+
+
+def write_problem(e, folder):
+    """A plain sentence for a failure to write into the output folder. The drive is named only when the folder
+    really is on a FAT or exFAT file system."""
+    import errno
+    code = getattr(e, "errno", None)
+    if code == errno.ENOSPC:
+        return "there is no space left on the drive"
+    if code == errno.EROFS:
+        return "the drive is read-only"
+    if code == errno.EACCES:
+        return "this folder can't be written to"
+    if code == errno.EPERM:
+        if fs_type(folder) in FAT_FS:
+            return "this drive (FAT/exFAT) can't keep file permissions"
+        return "permission was refused for this change"
+    return getattr(e, "strerror", None) or str(e) or "it failed"
+
+
+# The programs this script runs inside the sandbox.
+SANDBOX_TOOLS = frozenset({"ffmpeg", "gs", "mat2", "pdfseparate", "pdftoppm", "pdftotext", "pdfunite", "soffice",
+                           "tesseract", "zip", "7z", "python3", os.path.basename(sys.executable)})
+
+
+def explain(e):
+    """One plain sentence for a failure. Messages from the sandbox and from converters are matched only for
+    what they plainly say; a read-only drive is reported only by put_file, which knows the output folder."""
+    import errno
+    text = str(e)
+    if text.startswith("bwrap: execvp ") and text.endswith(": No such file or directory"):
+        # The sandbox started but the program it was asked to run is not there (not installed, or kept
+        # somewhere the sandbox hides). Only a program this script runs is named: the last line a converter
+        # printed can carry text from a crafted file, and it must not come back worded as advice.
+        tool = text[len("bwrap: execvp "):-len(": No such file or directory")]
+        if tool in SANDBOX_TOOLS:
+            return f"the tool it needs ({tool}) could not be found"
+    if text.startswith("bwrap: "):
+        return "the sandbox could not start"
+    code = getattr(e, "errno", None) if isinstance(e, OSError) else None
+    if code == errno.ENOSPC or "No space left on device" in text:
+        return "there is no space left on a drive it needed"
+    if code == errno.EPERM or "Operation not permitted" in text:
+        return "permission was refused for this change"
+    if code == errno.EACCES or "Permission denied" in text:
+        return "permission was refused"
+    if isinstance(e, OSError) and e.strerror:
+        return e.strerror
+    return text or "it failed"
+
+
+def is_plain_file(path):
+    """A regular file, not a link: a converter's result is never followed through a link it may have planted."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+NOT_PLAIN = "the converter made something that isn't a plain file"
+
+
+def read_scratch(path):
+    """What a converter left in a file in the work folder, read without following a link it may have planted.
+    Raises RuntimeError for a link or anything that is not a regular file."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as e:
+        raise RuntimeError(NOT_PLAIN if e.errno == errno.ELOOP else explain(e)) from e
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise RuntimeError(NOT_PLAIN)
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            return f.read().decode("utf-8", errors="replace")
+    finally:
+        os.close(fd)
+
+
+def write_scratch(path, text):
+    """Write text to a new file in the work folder. A name a converter already used (it may be a link to
+    somebody's file) is removed first, and the file is created exclusively without following links."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+
+
+def put_file(made, final, mode=None):
+    """Put a finished file at its final name without replacing anything and without copying a mode, owner or
+    time (a FAT or exFAT stick refuses those). Only a regular file is accepted. First a hard link is tried
+    (it cannot overwrite); where that is refused, the bytes are copied into a file created exclusively."""
+    try:
+        src_fd = os.open(made, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise RuntimeError(NOT_PLAIN) from e
+        raise RuntimeError(explain(e)) from e
+    created = False
+    try:
+        info = os.fstat(src_fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError(NOT_PLAIN)
+        try:
+            # The original's permissions when given, else the result's own; never execute bits, never setuid.
+            os.fchmod(src_fd, (mode if mode is not None else stat.S_IMODE(info.st_mode)) & 0o666)
+            info = os.fstat(src_fd)
+        except OSError:
+            pass
+        try:
+            os.link(made, final, follow_symlinks=False)
+            created = True
+        except FileExistsError as e:
+            raise RuntimeError("a file with that name appeared") from e
+        except OSError:
+            out = os.open(final, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, stat.S_IMODE(info.st_mode) & 0o666)
+            created = True
+            with os.fdopen(out, "wb") as fout, os.fdopen(src_fd, "rb", closefd=False) as fin:
+                shutil.copyfileobj(fin, fout)
+        os.unlink(made)
+    except RuntimeError:
+        if created:
+            try:
+                os.unlink(final)
+            except OSError:
+                pass
+        raise
+    except BaseException as e:
+        if created:
+            try:
+                os.unlink(final)
+            except OSError:
+                pass
+        if isinstance(e, FileExistsError):
+            raise RuntimeError("a file with that name appeared") from e
+        if isinstance(e, OSError):
+            raise RuntimeError(write_problem(e, os.path.dirname(final))) from e
+        raise
+    finally:
+        os.close(src_fd)
+
+
+def work_folder():
+    """A private folder on disk for work that must not be done on the user's drive (not in /tmp: that is memory
+    and can be small). Mode 0700, owned by the user, never a link."""
+    base = Path.home() / ".cache" / "arka-convert"
+    try:
+        os.makedirs(base, mode=0o700, exist_ok=True)
+        st = os.lstat(base)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            raise OSError("not a folder of ours")
+        if st.st_mode & 0o077:
+            os.chmod(base, 0o700)
+            if os.lstat(base).st_mode & 0o077:
+                raise OSError("not private")
+    except OSError as e:
+        raise RuntimeError("it can't make a private work folder in the cache") from e
+    # Folders an earlier run left behind (it was killed before it could clean up) go after a day.
+    cutoff = time.time() - 86400
+    try:
+        with os.scandir(base) as entries:
+            for entry in entries:
+                if not entry.name.startswith(".arka-convert-"):
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and info.st_mtime < cutoff:
+                    shutil.rmtree(entry.path, ignore_errors=True)
+    except OSError:
+        pass
+    return base
+
+
+def say_failure(line):
+    """The one line on stderr that goes with a failure notification. Without notify-send the
+    notification itself prints, so it is not printed twice."""
+    if os.environ.get("ARKA_CONVERT_QUIET") == "1" or shutil.which("notify-send"):
+        print(f"arka-convert: {line}".replace("\n", "; "), file=sys.stderr)
+
+
 def run(scratch, cmd, timeout=None, private_tmp=False):
     try:
         done = subprocess.run(sandbox_prefix(scratch, private_tmp, files_in(scratch, cmd)) + cmd, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=timeout)
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=timeout, cwd=scratch)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"{cmd[0]} took too long and was stopped") from None
     if done.returncode != 0:
@@ -384,7 +599,10 @@ def run_ffmpeg(scratch, cmd, total, on_progress):
                 proc.terminate()
                 proc.wait()
     if proc.returncode != 0:
-        text = errors.read_text(errors="replace")
+        try:
+            text = read_scratch(errors)
+        except RuntimeError:
+            text = ""
         lines = [l for l in text.splitlines() if l.strip()]
         raise RuntimeError(no_decoder(text) or (lines[-1] if lines else "ffmpeg failed"))
 
@@ -497,7 +715,11 @@ def convert_one(src, fmt, on_progress=None, level="light"):
         raise RuntimeError(f"it is already {NAMES.get(fmt, fmt)}")
     out_dir = src.parent
     out_dir = save_dir(out_dir)
-    scratch = Path(tempfile.mkdtemp(prefix=".arka-convert-", dir=out_dir))
+    src_mode = stat.S_IMODE(src.stat().st_mode)
+    # mat2 copies the file's mode onto its result, which a FAT or exFAT drive refuses (EPERM), so for
+    # "clean" the work happens in a private folder in the cache (on disk, not memory) and only the result is
+    # copied next to the original (put_file below).
+    scratch = Path(tempfile.mkdtemp(prefix=".arka-convert-", dir=work_folder() if fmt == "clean" else out_dir))
     try:
         inp = str(src)
         if fmt == "clean":
@@ -625,7 +847,7 @@ def convert_one(src, fmt, on_progress=None, level="light"):
             run_ffmpeg(scratch, ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", inp, *opts, str(tmp)],
                        media_seconds(scratch, inp), on_progress)
             made = [tmp]
-        made = [m for m in made if m.exists() and m.stat().st_size > 0]
+        made = [m for m in made if is_plain_file(m) and m.stat().st_size > 0]
         if not made:
             raise RuntimeError("the converter made no file")
         results = []
@@ -644,7 +866,7 @@ def convert_one(src, fmt, on_progress=None, level="light"):
                    "smaller-audio": "mp3", "smaller-video": "mp4",
                    "clean": src.suffix.lstrip(".")}.get(fmt, fmt)
             final = free_name(out_dir, stem, ext)
-            m.rename(final)
+            put_file(m, final, src_mode if fmt == "clean" else None)
             results.append(final)
         return results
     finally:
@@ -882,6 +1104,8 @@ def extract_archive(path):
         inside = list(unpacked.iterdir())
         if not inside:
             raise RuntimeError("the archive is empty")
+        if len(inside) == 1 and inside[0].is_symlink():
+            raise RuntimeError("the archive holds only a link")
         top = inside[0] if len(inside) == 1 and inside[0].is_dir() else unpacked
         name = top.name if top is not unpacked else stem
         final, n = out_dir / name, 1
@@ -1030,13 +1254,13 @@ def parse_time(text):
 
 def edit_done(scratch, made, stems_exts):
     """Move finished files out of the scratch folder under names that are free."""
-    made = [m for m in made if m.exists() and m.stat().st_size > 0]
+    made = [m for m in made if is_plain_file(m) and m.stat().st_size > 0]
     if not made:
         raise RuntimeError("the tool made no file")
     results = []
     for m, (out_dir, stem, ext) in zip(made, stems_exts):
         final = free_name(out_dir, stem, ext)
-        m.rename(final)
+        put_file(m, final)
         results.append(final)
     return results
 
@@ -1426,7 +1650,7 @@ def set_loudness(path, on_progress=None):
         run_ffmpeg(scratch, ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-i", str(src),
                              "-map", "0:a:0", "-af", f"loudnorm={LOUDNESS}:print_format=json", "-f", "null", "-"],
                    total, half)
-        text = (scratch / "ffmpeg-errors.txt").read_text(errors="replace")
+        text = read_scratch(scratch / "ffmpeg-errors.txt")
         try:
             m = json.loads(text[text.rindex("{"):text.rindex("}") + 1])
             measured = (f"measured_I={float(m['input_i'])}:measured_TP={float(m['input_tp'])}:"
@@ -1712,7 +1936,7 @@ def ocr(scratch, image, extra=()):
     made = next(iter(sorted(scratch.glob("ocr.*"))), None)
     if not made:
         raise RuntimeError("no text could be read")
-    text = made.read_text(errors="replace")
+    text = read_scratch(made)
     made.unlink()
     return text
 
@@ -1737,7 +1961,7 @@ def read_text(scratch, src, kind):
         # 80 characters: more than a footer such as "Page 3 of 10 - Confidential" carries.
         with_text = sum(1 for pg in pages_text if len(pg.strip()) >= 80)
         if with_text and with_text * 2 >= max(1, count):
-            out.write_text(done.stdout)
+            write_scratch(out, done.stdout)
             return out
         run(scratch, ["pdftoppm", "-r", "200", "-l", "200", "-scale-to", "3500", "-png", str(src),
                       str(scratch / "page")], timeout=900)
@@ -1753,7 +1977,7 @@ def read_text(scratch, src, kind):
         text = ocr(scratch, upright_png(scratch, src))
     if not text.strip():
         raise RuntimeError("no text was found in it")
-    out.write_text(text)
+    write_scratch(out, text)
     return out
 
 
@@ -2259,8 +2483,10 @@ def run_edit(tool, args):
         # A ZIP of many items has no single file to name; its messages already say which one.
         verb = {"pdf-combine": "make the PDF", "searchable": "make it searchable", "loudness": "set the volume",
                 "speed": "change the speed", "snapshot": "save the picture"}.get(tool, tool.split('-')[0])
-        notify(f"Couldn't {verb}", str(e) if tool in ("zip-all", "join-media", "pdf-combine", "resize") else f"{Path(args[0]).name}: {e}",
-               nid)
+        why = explain(e)
+        body = why if tool in ("zip-all", "join-media", "pdf-combine", "resize") else f"{Path(args[0]).name}: {why}"
+        notify(f"Couldn't {verb}", body, nid)
+        say_failure(f"Couldn't {verb}: {body}")
         return 1
     except (SystemExit, KeyboardInterrupt):
         notify(f"{title} stopped", "Files that were not finished were not saved.", nid)
@@ -2271,6 +2497,9 @@ def run_edit(tool, args):
     else:
         notify(title, f"{len(made)} files saved" + (" in Downloads" if SAVED_ELSEWHERE else " next to the original"), nid)
     return 0
+
+
+VERB_OF = {"clean": "clean", "smaller": "make smaller", "zip": "zip"}
 
 
 def main(argv):
@@ -2413,7 +2642,8 @@ def main(argv):
                 else:
                     made += convert_one(f, one, progress_for(i, Path(f).name), level)
             except Exception as e:  # one bad file does not stop the rest
-                failed.append(f"{Path(f).name}: {e}")
+                failed.append(f"{Path(f).name}: {explain(e)}")
+                say_failure(f"Couldn't {VERB_OF.get(fmt, 'convert')} {Path(f).name}: {explain(e)}")
     except (SystemExit, KeyboardInterrupt):
         notify("Conversion stopped", "Files that were not finished were not saved.", nid)
         raise
