@@ -334,8 +334,14 @@ def sandbox_prefix(scratch, private_tmp=False, inputs=()):
     for item in inputs:
         path, real = item if isinstance(item, tuple) else (str(item), os.path.realpath(item))
         binds += ["--ro-bind", real, path]
+    # As root, --cap-drop ALL also strips the caps a nested bubblewrap needs, and GdkPixbuf (glycin, which mat2
+    # uses to read pictures) starts one for its loaders: it failed ("something went wrong when cleaning", mat2
+    # exit 255). Root therefore runs as an unprivileged user in a private user namespace, which maps to the
+    # same host user (files stay readable and writable) but holds no capability on the host; the nested
+    # bubblewrap then makes its own user namespace, as it does for a normal user.
+    as_user = ["--unshare-user", "--uid", "1000", "--gid", "1000"] if os.geteuid() == 0 else []
     # tmpfs mounts come first: whatever is bound beneath them has to be bound after.
-    return [bwrap, "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent",
+    return [bwrap, *as_user, "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent",
             "--unshare-uts", "--unshare-cgroup-try",
             # As root bubblewrap keeps every capability unless told otherwise.
             "--cap-drop", "ALL",
