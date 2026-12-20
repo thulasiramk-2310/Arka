@@ -334,4 +334,27 @@ TestCase {
         picker.place(picker.width / 2, 2)                        // the top edge keeps its small margin
         compare(picker.cy, picker.outerR + 8)
     }
+
+    // Motion: the ring opens from a small step and a reopen in mid-close never jumps back to the start.
+    function test_opens_with_a_spring_not_a_jump() {
+        compare(picker.shown, 0)
+        tryVerify(function() { return picker.shown > 0.05 }, 2000)
+        tryVerify(function() { return picker.shown === 1 }, 2000)
+    }
+    function test_reopen_in_mid_close_carries_on() {
+        tryVerify(function() { return picker.shown === 1 }, 2000)
+        picker.close()
+        tryVerify(function() { return picker.shown < 0.7 && picker.shown > 0.05 }, 1000)
+        const before = picker.shown
+        picker.open(["file:///tmp/example.png"], false)
+        verify(picker.visible)
+        verify(Math.abs(picker.shown - before) < 0.001, "jumped from " + before + " to " + picker.shown)
+        tryVerify(function() { return picker.shown === 1 }, 2000)
+    }
+    function test_close_hides_when_settled() {
+        tryVerify(function() { return picker.shown === 1 }, 2000)
+        picker.close()
+        tryVerify(function() { return !picker.visible }, 2000)
+        compare(picker.closing, false)
+    }
 }

@@ -2,6 +2,7 @@
 import QtQuick
 import QtQuick.Window
 import QtQuick.Shapes
+import org.arka.motion
 
 Window {
     id: win
@@ -20,6 +21,7 @@ Window {
     property bool clickMode: false
     property bool levelMode: false      // the second ring of "Make smaller": how much to give up
     property bool closing: false
+    readonly property real shown: pop.value   // 0 hidden .. 1 fully open (the tests read it)
     property bool edit: false
     property var files: []
     // The theme icons come from the program's image provider; a test harness without one shows words only.
@@ -242,16 +244,20 @@ Window {
     }
 
     function open(urls, editMode) {
-        closing = false; fade.stop(); enter.stop(); slotsIn.stop(); leaveTimer.stop(); enterPending = false
-        ring.opacity = 0; ring.scale = 0.86; reveal = 0
+        // Opened again while it was fading out: carry on from where the ring is, never jump back to the start.
+        const again = closing && visible && placed
+        closing = false; slotsIn.stop(); leaveTimer.stop(); enterPending = false
         motion = typeof wheel.animationScale === "function" ? wheel.animationScale() : 1
+        pop.reduced = motion <= 0
+        if (again) reveal = revealEnd
+        else { pop.snapTo(0); reveal = 0 }
         dark = wheel.dark()
         edit = editMode
         levelMode = false
         clickMode = urls.length > 0
         files = urls
         setFormats(clickMode ? listFor(urls) : [])
-        hover = -1; placed = false
+        hover = -1; placed = again
         visible = true
         requestActivate()
         // The pointer may not move: fall back to the middle. With a file the ring is wanted at once;
@@ -259,6 +265,7 @@ Window {
         // instead of leaving an invisible full-screen window.
         placeTimer.interval = clickMode ? 150 : 700
         placeTimer.restart()
+        if (again) pop.go(1, "standard")
     }
     function place(x, y) {
         if (placed) return
@@ -276,7 +283,7 @@ Window {
     function startEnter() {
         if (!enterPending) return
         enterPending = false; enterFallback.stop()
-        enter.restart(); slotsIn.restart()
+        pop.go(1, "standard"); slotsIn.restart()
     }
     onFrameSwapped: if (enterPending) Qt.callLater(startEnter)
     function indexAt(x, y) {
@@ -302,8 +309,8 @@ Window {
     }
     function close() {
         if (closing || !visible) return
-        closing = true; placeTimer.stop(); leaveTimer.stop()
-        fade.restart()
+        closing = true; placeTimer.stop(); leaveTimer.stop(); enterPending = false; enterFallback.stop(); slotsIn.stop()
+        pop.go(0, "quick")
     }
     function handleDragExit() {
         // A drop on More (or a late URI list) has become click mode. Do not
@@ -426,11 +433,13 @@ Window {
     // If no frame is reported (nothing new to draw), start anyway rather than stay invisible.
     Timer { id: enterFallback; interval: 60; onTriggered: win.startEnter() }
 
-    ParallelAnimation {
-        id: enter
-        NumberAnimation { target: ring; property: "scale"; from: 0.86; to: 1; duration: win.ms(300)
-                          easing.type: Easing.OutBack; easing.overshoot: 1.3 }
-        NumberAnimation { target: ring; property: "opacity"; from: 0; to: 1; duration: win.ms(180); easing.type: Easing.OutCubic }
+    // One spring for the ring: it opens from a small step (scale 0.94) with the Standard spring, no overshoot,
+    // closes with the Quick one, and opening again mid-close carries the speed over. KDE's animation speed
+    // "Instant" (0) turns it into a 150 ms fade with no scale.
+    Spring {
+        id: pop
+        epsilon: 0.004
+        onSettled: if (win.closing) { wheel.clearBlur(); win.visible = false; win.closing = false }
     }
     SequentialAnimation {
         id: slotsIn
@@ -438,17 +447,6 @@ Window {
         // Linear on purpose: each slot eases its own part in slotIn().
         NumberAnimation { target: win; property: "reveal"; from: 0; to: win.revealEnd; duration: win.ms(200 * win.revealEnd) }
     }
-    // Leaving is quicker than arriving: a short shrink and fade.
-    SequentialAnimation {
-        id: fade
-        ScriptAction { script: { enter.stop(); slotsIn.stop() } }
-        ParallelAnimation {
-            NumberAnimation { target: ring; property: "opacity"; to: 0; duration: win.ms(120); easing.type: Easing.InCubic }
-            NumberAnimation { target: ring; property: "scale"; to: 0.94; duration: win.ms(120); easing.type: Easing.InCubic }
-        }
-        ScriptAction { script: { wheel.clearBlur(); win.visible = false; win.closing = false } }
-    }
-
     Shortcut { sequence: "Escape"; onActivated: win.close() }
     // Everything the pointer does can be done from the keyboard: the arrows (or Tab) move round the ring,
     // Home and End jump to its ends, Enter or Space picks the slot you are on.
@@ -497,7 +495,8 @@ Window {
         x: win.cx - win.outerR; y: win.cy - win.outerR
         width: 2 * win.outerR; height: 2 * win.outerR
         visible: win.placed
-        opacity: 0
+        opacity: pop.reduced ? (pop.target > 0 ? pop.fade : 1 - pop.fade) : Math.max(0, Math.min(1, pop.value))
+        scale: pop.reduced ? 1 : 0.94 + 0.06 * pop.value
         transformOrigin: Item.Center
 
         // A soft shadow under the ring, so it sits above the windows behind it. Stacked translucent

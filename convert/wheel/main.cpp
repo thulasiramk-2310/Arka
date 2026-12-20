@@ -536,6 +536,7 @@ int main(int argc, char **argv)
     if (QIcon::themeName().isEmpty() || QIcon::themeName() == QLatin1String("hicolor"))
         QIcon::setThemeName(wheel.dark() ? QStringLiteral("breeze-dark") : QStringLiteral("breeze"));
     QQmlApplicationEngine engine;
+    engine.addImportPath(QStringLiteral(":/"));   // org.arka.motion, compiled in (arka-motion)
     engine.addImageProvider(QStringLiteral("icon"), new IconProvider);
     engine.rootContext()->setContextProperty(QStringLiteral("wheel"), &wheel);
     engine.load(QUrl(QStringLiteral("qrc:/Wheel.qml")));
