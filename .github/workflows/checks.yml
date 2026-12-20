@@ -231,6 +231,9 @@ jobs:
         run: python3 scripts/test-wheel-formats.py
       - name: Test the wheel's QML and the launcher's calculator
         run: |
+          # The wheel imports the shared spring module org.arka.motion, installed with the image; point Qt at the repo copy.
+          mkdir -p /tmp/qml/org/arka && ln -sfn "$PWD/arka-motion" /tmp/qml/org/arka/motion
+          export QML_IMPORT_PATH=/tmp/qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_format_wheel.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_launcher_calc.qml
       - name: Build the edit window and the wheel
