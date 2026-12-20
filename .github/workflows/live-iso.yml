@@ -114,8 +114,10 @@ jobs:
             *) echo "Not a test/* branch: building the image here."; exit 0 ;;
           esac
           for i in $(seq 1 20); do
-            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/image.yml/runs?head_sha=$GITHUB_SHA&per_page=1" \
-                  --jq '.workflow_runs[0].id // empty')
+            # Only this branch's push run hands the image over: a pull request, a schedule or a
+            # main run on the same commit does not (env.GITHUB_REF_NAME is visible to gh's --jq).
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/image.yml/runs?head_sha=$GITHUB_SHA&per_page=10" \
+                  --jq '[.workflow_runs[] | select(.event == "push" and .head_branch == env.GITHUB_REF_NAME)][0].id // empty')
             [ -n "$run" ] && break
             sleep 15
           done
