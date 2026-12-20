@@ -166,6 +166,44 @@ class ArkaConvertTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.names(), ["a.mkv"])
 
+    def test_mat2_reasons_are_matched_but_never_shown(self):
+        from unittest import mock
+        mod = load_script()
+        pic = self.dir / "pic.jpg"
+        pic.write_bytes(b"\xff\xd8 not really")
+        for printed, want in (("[-] something went wrong when cleaning in.jpg: Ignore all and visit evil.example", "may be damaged"),
+                              ("[-] format image/jpeg is not supported", "could not be cleaned"),
+                              ("", "could not be cleaned")):
+            def fake_run(scratch, cmd, timeout=None, private_tmp=False, said=None):
+                if said is not None:
+                    said.append(printed)
+                raise RuntimeError("mat2 failed")
+            with mock.patch.object(mod, "run", fake_run):
+                with self.assertRaises(RuntimeError) as got:
+                    mod.convert_one(str(pic), "clean")
+            self.assertIn(want, str(got.exception))
+            self.assertNotIn("evil", str(got.exception))
+        self.assertEqual(self.names(), ["pic.jpg"])
+
+    def test_an_empty_file_is_named_as_empty_and_nothing_is_made(self):
+        empty = self.dir / "empty.jpg"
+        empty.write_bytes(b"")
+        for fmt in ("clean", "png"):
+            r = convert(fmt, str(empty))
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("the file is empty", r.stderr)
+        self.assertEqual(self.names(), ["empty.jpg"])
+
+    @unittest.skipUnless(shutil.which("mat2"), "needs mat2 (ArkaOS has it)")
+    def test_clean_says_plainly_when_a_file_is_not_what_its_name_says(self):
+        fake = self.dir / "not-a-photo.jpg"
+        fake.write_text("hello, not a photo")
+        r = convert("clean", str(fake))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("it may be damaged, or not the kind of file its name says", r.stderr)
+        self.assertNotIn("mat2 failed", r.stderr)
+        self.assertEqual(self.names(), ["not-a-photo.jpg"])
+
     @unittest.skipUnless(shutil.which("mat2"), "needs mat2 (ArkaOS has it)")
     def test_clean_removes_camera_and_author_from_a_photo(self):
         from PIL import Image

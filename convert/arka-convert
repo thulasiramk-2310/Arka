@@ -550,12 +550,16 @@ def say_failure(line):
         print(f"arka-convert: {line}".replace("\n", "; "), file=sys.stderr)
 
 
-def run(scratch, cmd, timeout=None, private_tmp=False):
+def run(scratch, cmd, timeout=None, private_tmp=False, said=None):
+    """said: a list that receives what the program printed on stdout (only asked for where it is needed)."""
     try:
         done = subprocess.run(sandbox_prefix(scratch, private_tmp, files_in(scratch, cmd)) + cmd, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=timeout, cwd=scratch)
+                              stdout=subprocess.PIPE if said is not None else subprocess.DEVNULL,
+                              stderr=subprocess.PIPE, text=True, errors="replace", timeout=timeout, cwd=scratch)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"{cmd[0]} took too long and was stopped") from None
+    if said is not None:
+        said.append(done.stdout or "")
     if done.returncode != 0:
         lines = [l for l in done.stderr.strip().splitlines() if l.strip()]
         raise RuntimeError(no_decoder(done.stderr) or (lines[-1] if lines else f"{cmd[0]} failed"))
@@ -716,6 +720,8 @@ def convert_one(src, fmt, on_progress=None, level="light"):
     if fmt not in targets_for(src):
         raise RuntimeError(f"it is already {NAMES.get(fmt, fmt)}")
     out_dir = src.parent
+    if fmt != "zip" and kind != "text" and src.stat().st_size == 0:
+        raise RuntimeError("the file is empty")
     out_dir = save_dir(out_dir)
     src_mode = stat.S_IMODE(src.stat().st_mode)
     # mat2 copies the file's mode onto its result, which a FAT or exFAT drive refuses (EPERM), so for
@@ -730,7 +736,18 @@ def convert_one(src, fmt, on_progress=None, level="light"):
             ext = src.suffix.lower()
             work = scratch / f"in{ext}"
             shutil.copyfile(src, work)
-            run(scratch, ["mat2", work.name])
+            said = []
+            try:
+                run(scratch, ["mat2", work.name], said=said)
+            except RuntimeError as e:
+                # mat2 prints its reasons on stdout. Its text can carry words from a crafted file, so it is only
+                # matched, never shown: a file its reader could not open gets the plain reason, anything else
+                # a plain "could not be cleaned".
+                if str(e) != "mat2 failed":
+                    raise
+                if "something went wrong when cleaning" in "".join(said):
+                    raise RuntimeError("it could not be read; it may be damaged, or not the kind of file its name says") from None
+                raise RuntimeError("it could not be cleaned") from None
             made = [scratch / f"in.cleaned{ext}"]
         elif fmt == "zip":
             # Plain archiving: the file is read and stored, nothing in it is opened or run.
