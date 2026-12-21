@@ -1,0 +1,245 @@
+#!/usr/bin/python3
+"""arka-switch-to-nizho: move this ArkaOS computer to Nizho at the next restart.
+
+Runs as root: start it with "sudo arka-switch-to-nizho". It checks first and
+refuses with a plain message when something is not right. Then it keeps
+the running ArkaOS as the previous system (a pin), and switches to the signed Nizho image.
+It never restarts the computer and deletes none of your files. bootc may remove the older
+rollback deployment, as it always does when a new image is staged.
+"""
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+
+ARKA_REPO = "ghcr.io/thulasiramk-2310/arka"
+NIZHO_REPO = "ghcr.io/nizho-os/nizho"
+TAG_RE = re.compile(r"^(latest|candidate(-[0-9a-f]{7,40})?)$")
+MIB = 1024 * 1024
+GIB = 1024 * MIB
+# Not measured yet: the first VM run replaces these two numbers with measured ones.
+DEFAULT_PULL_BYTES = 8 * GIB
+LAYER_FACTOR = 2.5
+MARGIN_BYTES = 2 * GIB
+BOOT_MIN_BYTES = 300 * MIB
+
+
+class Refuse(Exception):
+    pass
+
+
+def env_path(name, default):
+    return os.environ.get(name) or default
+
+
+def run(cmd, check=False):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, check=check, timeout=600)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def repo_of(ref):
+    ref = ref.split("@", 1)[0]
+    last = ref.rsplit("/", 1)[-1]
+    if ":" in last:
+        ref = ref.rsplit(":", 1)[0]
+    return ref
+
+
+def tag_of(ref):
+    """The tag of an image reference: after the last ':' of the last path segment, '@digest' removed ('' if none)."""
+    last = ref.split("@", 1)[0].rsplit("/", 1)[-1]
+    return last.rsplit(":", 1)[1] if ":" in last else ""
+
+
+TAG_OK = re.compile(r"latest|candidate|candidate-[0-9a-f]{7,40}")
+
+
+def bootc_status():
+    proc = run(["bootc", "status", "--json"])
+    if proc is None or proc.returncode != 0:
+        raise Refuse("Cannot read which system is running, so nothing was changed.")
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        raise Refuse("Cannot read which system is running, so nothing was changed.")
+
+
+def check_root():
+    if os.geteuid() != 0 and not os.environ.get("ARKA_SWITCH_ALLOW_NONROOT"):
+        raise Refuse("This needs administrator rights. Run it with sudo: sudo arka-switch-to-nizho")
+
+
+def check_booted_repo(status):
+    try:
+        ref = status["status"]["booted"]["image"]["image"]["image"]
+    except (KeyError, TypeError):
+        raise Refuse("This computer was not installed from an ArkaOS image, so the switch is not offered.")
+    if repo_of(ref) != ARKA_REPO:
+        raise Refuse("This computer does not follow the ArkaOS image (%s), so the switch is not offered." % repo_of(ref))
+    tag = tag_of(ref)
+    if tag == "arkawm":
+        raise Refuse("This computer runs ArkaWM (%s:arkawm). The switch to Nizho is offered only for ArkaOS with KDE Plasma, "
+                     "so nothing was changed." % ARKA_REPO)
+    if not TAG_OK.fullmatch(tag):
+        raise Refuse("This computer follows %s, not ArkaOS's latest image, so the switch is not offered. Nothing was changed." % ref)
+    if status["status"].get("staged"):
+        raise Refuse("An update is already waiting for a restart. Restart first, then switch.")
+    if status["status"].get("rollbackQueued"):
+        raise Refuse("A rollback is waiting for a restart. Restart first, then switch.")
+
+
+DEPLOYMENT_LINE = re.compile(r"^([* ]) \S+ [0-9a-f]+\.[0-9]+( |$)")
+
+
+def booted_index():
+    """Position of the running system in `ostree admin status` (the line with the star), or None."""
+    proc = run(["ostree", "admin", "status"])
+    if proc is None or proc.returncode != 0:
+        return None
+    index = 0
+    for line in proc.stdout.splitlines():
+        match = DEPLOYMENT_LINE.match(line)
+        if not match:
+            continue
+        if match.group(1) == "*":
+            return index
+        index += 1
+    return None
+
+
+def check_policy():
+    policy_path = env_path("ARKA_SWITCH_POLICY", "/etc/containers/policy.json")
+    if not os.path.exists(policy_path) and "ARKA_SWITCH_POLICY" not in os.environ:
+        policy_path = "/usr/share/containers/policy.json"
+    try:
+        with open(policy_path) as f:
+            policy = json.load(f)
+        entry = policy["transports"]["docker"][NIZHO_REPO]
+        key_path = entry[0]["keyPath"]
+        ok = entry[0]["type"] == "sigstoreSigned"
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        ok = False
+        key_path = ""
+    key_file = env_path("ARKA_SWITCH_KEY", key_path)
+    if not ok or not key_file or not os.path.isfile(key_file) or os.path.getsize(key_file) == 0:
+        raise Refuse(
+            "This computer does not yet check Nizho's signature (its image policy was edited here). "
+            "Restore /etc/containers/policy.json from the ArkaOS image, then try again. Nothing was changed."
+        )
+
+
+def tree_bytes(path):
+    proc = run(["du", "-sb", path])
+    if proc is None or proc.returncode != 0 or not proc.stdout.split():
+        return 0
+    try:
+        return int(proc.stdout.split()[0])
+    except ValueError:
+        return 0
+
+
+def firefox_bytes():
+    homes = os.environ.get("ARKA_SWITCH_HOMES")
+    if homes is not None:
+        dirs = [h for h in homes.split(":") if h]
+    else:
+        dirs = [p.pw_dir for p in pwd.getpwall() if 1000 <= p.pw_uid < 60000 and os.path.isdir(p.pw_dir)]
+    return sum(tree_bytes(os.path.join(d, ".local/share/arka-firefox")) for d in dirs if os.path.isdir(os.path.join(d, ".local/share/arka-firefox")))
+
+
+def pull_estimate(tag):
+    proc = run(["skopeo", "inspect", "--raw", "docker://%s:%s" % (NIZHO_REPO, tag)])
+    if proc is not None and proc.returncode == 0:
+        try:
+            layers = json.loads(proc.stdout).get("layers")
+            if layers:
+                return int(sum(int(layer["size"]) for layer in layers) * LAYER_FACTOR)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            pass
+    return DEFAULT_PULL_BYTES
+
+
+def free_bytes(path):
+    proc = run(["df", "--output=avail", "-B1", path])
+    if proc is None or proc.returncode != 0:
+        raise Refuse("Cannot read the free space on %s, so nothing was changed." % path)
+    lines = proc.stdout.split()
+    try:
+        return int(lines[-1])
+    except (ValueError, IndexError):
+        raise Refuse("Cannot read the free space on %s, so nothing was changed." % path)
+
+
+def gib(n):
+    return "%.1f GB" % (n / GIB)
+
+
+def check_space(tag):
+    need = pull_estimate(tag) + firefox_bytes() + MARGIN_BYTES
+    root = free_bytes(env_path("ARKA_SWITCH_ROOTFS", "/sysroot"))
+    if root < need:
+        raise Refuse(
+            "Not enough free space: about %s is needed on the system disk and %s is free. "
+            "Your files were not touched. Free some space and try again; ArkaOS keeps running as it is." % (gib(need), gib(root))
+        )
+    boot = free_bytes(env_path("ARKA_SWITCH_BOOTFS", "/boot"))
+    if boot < BOOT_MIN_BYTES:
+        raise Refuse("Not enough free space on the boot partition (300 MB needed, %d MB free). Nothing was changed." % (boot // MIB))
+
+
+def check_secure_boot():
+    state = run(["mokutil", "--sb-state"])
+    if state is None or state.returncode != 0 or "enabled" not in state.stdout.lower() or "disabled" in state.stdout.lower():
+        return
+    mods = run(["lsmod"])
+    if mods is None:
+        return
+    for line in mods.stdout.splitlines()[1:]:
+        name = line.split()[0] if line.split() else ""
+        if not name:
+            continue
+        info = run(["modinfo", "-F", "signer", name])
+        signer = info.stdout.strip() if info is not None and info.returncode == 0 else ""
+        if signer and not signer.startswith("Fedora"):
+            raise Refuse(
+                "Secure Boot is on and the driver %s is signed by %s, not by Fedora. "
+                "With Secure Boot on, Nizho may not be able to load it, so the switch is stopped. Nothing was changed." % (name, signer)
+            )
+
+
+def main(argv):
+    tag = os.environ.get("NIZHO_TAG", "latest")
+    if not TAG_RE.fullmatch(tag):
+        print("Refused: the Nizho version name %r is not one of latest or candidate-<id>." % tag, file=sys.stderr)
+        return 2
+    try:
+        check_root()
+        status = bootc_status()
+        check_booted_repo(status)
+        check_policy()
+        check_space(tag)
+        check_secure_boot()
+    except Refuse as why:
+        print("Refused: %s" % why, file=sys.stderr)
+        return 2
+    index = booted_index()
+    pin = run(["ostree", "admin", "pin", str(index)]) if index is not None else None
+    if pin is None or pin.returncode != 0:
+        print("Refused: ArkaOS could not be kept as the previous system, so nothing was changed.", file=sys.stderr)
+        return 2
+    print("ArkaOS is kept as the previous system until you remove it.")
+    switch = subprocess.run(["bootc", "switch", "%s:%s" % (NIZHO_REPO, tag)])
+    if switch.returncode != 0:
+        print("The switch did not finish. ArkaOS keeps running (it stays pinned).", file=sys.stderr)
+        return switch.returncode
+    print("Nizho is ready. It starts at the next restart; ArkaOS stays as the previous system.")
+    print("Restart when you're ready.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

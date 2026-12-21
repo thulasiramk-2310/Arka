@@ -56,6 +56,13 @@ on:
       - "scripts/test-flathub-setup.py"
       - "greenboot/**"
       - "scripts/test-greenboot-check.py"
+      - "containers/nizho.*"
+      - "arka-switch-to-nizho"
+      - "arka-back-from-nizho"
+      - "autostart/arka-back-from-nizho.desktop"
+      - "scripts/test-switch-policy.py"
+      - "scripts/test-switch-to-nizho.py"
+      - "scripts/test-back-from-nizho.py"
       - "scripts/qml/**"
   pull_request:
     paths:
@@ -112,6 +119,13 @@ on:
       - "scripts/test-flathub-setup.py"
       - "greenboot/**"
       - "scripts/test-greenboot-check.py"
+      - "containers/nizho.*"
+      - "arka-switch-to-nizho"
+      - "arka-back-from-nizho"
+      - "autostart/arka-back-from-nizho.desktop"
+      - "scripts/test-switch-policy.py"
+      - "scripts/test-switch-to-nizho.py"
+      - "scripts/test-back-from-nizho.py"
       - "scripts/qml/**"
   workflow_dispatch:
 
@@ -145,6 +159,8 @@ jobs:
         run: sh -n flathub/arka-flathub-setup && python3 scripts/test-flathub-setup.py
       - name: Test the greenboot service check with fake systemctl and sleep
         run: bash -n greenboot/40-arkaos-services.sh && shellcheck greenboot/40-arkaos-services.sh && python3 scripts/test-greenboot-check.py
+      - name: Test that the image policy pins Nizho's signing key, the switch helper's refusals and the desktop restore
+        run: python3 -m py_compile arka-switch-to-nizho arka-back-from-nizho && python3 -I scripts/test-switch-policy.py && python3 -I scripts/test-switch-to-nizho.py && python3 -I scripts/test-back-from-nizho.py
       - name: Test the network settings helper's call order and failure paths with fake commands
         run: python3 scripts/test-network-settings.py
       - name: Test the wallpaper helper's arguments and the place it picks from the time zone

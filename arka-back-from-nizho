@@ -1,0 +1,215 @@
+#!/usr/bin/python3
+"""arka-back-from-nizho: put the ArkaOS desktop back after coming back from Nizho.
+
+Runs once per user at login. Nizho keeps, in ~/.local/share/nizho/from-arkaos/:
+  config-<stamp>/   one folder per Nizho session with the ArkaOS desktop files it saved
+  config-latest     a link to the newest complete folder
+  session.done      the folder name of the last finished session
+  run-open          the folder name of an unfinished session (only while one is open)
+Restore from `latest = readlink(config-latest)` only when
+  run-open exists and latest equals it, or
+  there is no run-open and latest equals session.done,
+and only when that name differs from ~/.local/share/arkaos/back-from-nizho.done
+(the folder name last restored). No file times are compared.
+Order: back up the current files to ~/.local/share/arkaos/from-nizho/<stamp>/,
+stop the panel, copy the saved files back (checked with sha256), reset and start
+the panel, wait for it on the session bus, apply the look, ask KWin to reconfigure,
+and write the marker last, so a power cut means it simply runs again. Nothing is deleted.
+"""
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import re
+import subprocess
+import sys
+import time
+
+HOME = Path(os.environ.get("HOME", "~")).expanduser()
+NIZHO = HOME / ".local/share/nizho/from-arkaos"
+STATE = HOME / ".local/share/arkaos"
+DONE = STATE / "back-from-nizho.done"
+BACKUP_NOTE = STATE / "back-from-nizho.backup"
+BACKUPS = STATE / "from-nizho"
+CONFIG = HOME / ".config"
+
+
+def command(env_name, default):
+    """A command list; the environment variable is a test hook (empty means skip the step)."""
+    value = os.environ.get(env_name)
+    if value is None:
+        return default
+    return value.split()
+
+
+FOLDER = re.compile(r"config-[0-9A-Za-z]+(-[0-9]+)?")
+
+
+def read_text(path):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return ""
+
+
+def folder_to_restore():
+    """The name of the Nizho folder to restore from, or None when the contract says not to."""
+    link = NIZHO / "config-latest"
+    if not link.is_symlink():
+        return None
+    latest = os.readlink(link)
+    if not FOLDER.fullmatch(latest):
+        return None
+    folder = NIZHO / latest
+    if folder.is_symlink() or not folder.is_dir():
+        return None
+    open_run = NIZHO / "run-open"
+    if open_run.exists():
+        if read_text(open_run) != latest:
+            return None
+    elif read_text(NIZHO / "session.done") != latest:
+        return None
+    if read_text(DONE) == latest:
+        return None
+    return latest
+
+
+def run_quietly(cmd, timeout=60):
+    if not cmd:
+        return
+    try:
+        subprocess.run(cmd, timeout=timeout, capture_output=True)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def files_under(base):
+    """Relative paths of regular files below base (a file or a directory)."""
+    if base.is_symlink():
+        return []
+    if base.is_file():
+        return [Path(".")]
+    out = []
+    if base.is_dir():
+        for p in sorted(base.rglob("*")):
+            if p.is_file() and not p.is_symlink():
+                out.append(p.relative_to(base))
+    return out
+
+
+def write_atomic(path, data_path=None, text=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".partial")
+    if text is not None:
+        with open(tmp, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+    else:
+        shutil.copy2(data_path, tmp)
+        with open(tmp, "rb") as f:
+            os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def copy_tree_files(src_root, dst_root, rels):
+    for rel in rels:
+        src = src_root / rel
+        dst = dst_root / rel
+        if dst.is_symlink():
+            # os.replace would turn the link into a plain file; leave it and say so
+            print("left alone, it is a link: %s" % "".join(c if c.isprintable() else "?" for c in str(dst))[:300], flush=True)
+            continue
+        write_atomic(dst, data_path=src)
+        if sha256(src) != sha256(dst):
+            raise RuntimeError("copy differs: %s" % rel)
+
+
+def saved_relative_files(saved):
+    """Every saved file, as a path relative to ~/.config."""
+    rels = []
+    for entry in sorted(saved.iterdir()):
+        if entry.is_symlink():
+            continue
+        for sub in files_under(entry):
+            rels.append(Path(entry.name) / sub if sub != Path(".") else Path(entry.name))
+    return rels
+
+
+def wait_for_plasma():
+    cmd = command("ARKA_PLASMA_WAIT", None)
+    if cmd is not None:
+        run_quietly(cmd)
+        return
+    for _ in range(40):
+        try:
+            out = subprocess.run(["dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                  "org.freedesktop.DBus.NameHasOwner", "string:org.kde.plasmashell"],
+                                 capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        if "boolean true" in out:
+            return
+        time.sleep(0.5)
+
+
+def backup_current(name, rels):
+    """Copy the files about to be replaced to from-nizho/<stamp>/. After a power cut the backup noted for the
+    same folder is reused; otherwise a new one is made. Earlier backups are never touched."""
+    note = read_text(BACKUP_NOTE).split()
+    if len(note) == 2 and note[0] == name and (BACKUPS / note[1]).is_dir():
+        return
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    unique, n = stamp, 1
+    while (BACKUPS / unique).exists() or (BACKUPS / (unique + ".partial")).exists():
+        n += 1
+        unique = "%s-%d" % (stamp, n)
+    partial = BACKUPS / (unique + ".partial")
+    present = [rel for rel in rels if (CONFIG / rel).is_file() and not (CONFIG / rel).is_symlink()]
+    copy_tree_files(CONFIG, partial, present)
+    partial.mkdir(parents=True, exist_ok=True)
+    os.replace(partial, BACKUPS / unique)
+    write_atomic(BACKUP_NOTE, text="%s %s\n" % (name, unique))
+
+
+def main():
+    name = folder_to_restore()
+    if name is None:
+        return 0
+    saved = NIZHO / name
+    rels = saved_relative_files(saved)
+    if not rels:
+        return 0
+    backup_current(name, rels)
+    # The panel writes its in-memory copy when it stops, so stop it before the files are copied back.
+    run_quietly(command("ARKA_PLASMA_STOP", ["systemctl", "--user", "stop", "plasma-plasmashell.service"]))
+    try:
+        copy_tree_files(saved, CONFIG, rels)
+    finally:
+        # The panel always comes back, even when the copy failed (disk full, permissions).
+        # Plasma's unit allows 3 starts a minute, so clear the count first.
+        run_quietly(command("ARKA_PLASMA_RESET", ["systemctl", "--user", "reset-failed", "plasma-plasmashell.service"]))
+        run_quietly(command("ARKA_PLASMA_START", ["systemctl", "--user", "start", "plasma-plasmashell.service"]))
+        wait_for_plasma()
+    look_file = CONFIG / "arka-look"
+    look = look_file.read_text().strip() if look_file.is_file() else "light"
+    if look not in ("light", "dark"):
+        look = "light"
+    apply = os.environ.get("ARKA_APPLY_LOOK", "/usr/libexec/arka-apply-look")
+    run_quietly([apply, look], timeout=120)
+    run_quietly(command("ARKA_KWIN_RECONFIGURE", ["dbus-send", "--session", "--type=method_call", "--dest=org.kde.KWin",
+                                                  "/KWin", "org.kde.KWin.reconfigure"]))
+    write_atomic(DONE, text=name + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

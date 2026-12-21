@@ -145,6 +145,12 @@ COPY kwin-scripts/arka-unstick@.service /usr/lib/systemd/user/arka-unstick@.serv
 COPY kwin-scripts/arka-unstick /usr/share/kwin/scripts/arka-unstick
 COPY autostart/arka-display-scale /usr/libexec/arka-display-scale
 COPY autostart/arka-display-scale.desktop /etc/xdg/autostart/arka-display-scale.desktop
+# Switching to Nizho and back: the first helper moves the computer to Nizho at the
+# next restart (run: sudo arka-switch-to-nizho); the second puts the saved
+# ArkaOS desktop settings back after coming back (copies only, once per user).
+COPY arka-switch-to-nizho /usr/bin/arka-switch-to-nizho
+COPY arka-back-from-nizho /usr/libexec/arka-back-from-nizho
+COPY autostart/arka-back-from-nizho.desktop /etc/xdg/autostart/arka-back-from-nizho.desktop
 COPY crystal-dock/panel_1.conf /etc/skel/.config/crystal-dock/KDE/panel_1.conf
 COPY crystal-dock/appearance.conf /etc/skel/.config/crystal-dock/KDE/appearance.conf
 COPY crystal-dock/panel_1.conf /etc/skel/.config/crystal-dock/generic/panel_1.conf
@@ -692,13 +698,25 @@ RUN printf '[Module-kded_accounts]\nautoload=false\n' > /etc/xdg/kded5rc
 # Updates come from ghcr.io/thulasiramk-2310/arka, built and signed by the
 # Image workflow. Only images signed with the ArkaOS key are accepted from
 # there; a pull of an unsigned or differently signed image fails before
-# anything is installed. Other registries keep Fedora's default policy.
+# anything is installed. The Nizho repository is pinned the same way, with
+# Nizho's own key, so a switch to Nizho is checked too. Other registries keep
+# Fedora's default policy.
 COPY cosign.pub /etc/pki/containers/arka.pub
 COPY containers/arka.yaml /etc/containers/registries.d/arka.yaml
-RUN python3 -c 'import json; p="/etc/containers/policy.json"; c=json.load(open(p)); \
-c.setdefault("transports", {}).setdefault("docker", {})["ghcr.io/thulasiramk-2310/arka"] = \
-[{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/arka.pub", "signedIdentity": {"type": "matchRepository"}}]; \
-json.dump(c, open(p, "w"), indent=4)'
+COPY containers/nizho.pub /etc/pki/containers/nizho.pub
+COPY containers/nizho.yaml /etc/containers/registries.d/nizho.yaml
+# Fedora 46 moves the default policy to /usr/share/containers; a file in
+# /etc still overrides it, so start from whichever one the release ships.
+RUN python3 -c 'import json, os; p="/etc/containers/policy.json"; \
+s=p if os.path.exists(p) else "/usr/share/containers/policy.json"; c=json.load(open(s)); \
+d=c.setdefault("transports", {}).setdefault("docker", {}); \
+d["ghcr.io/thulasiramk-2310/arka"] = [{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/arka.pub", "signedIdentity": {"type": "matchRepository"}}]; \
+d["ghcr.io/nizho-os/nizho"] = [{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/nizho.pub", "signedIdentity": {"type": "matchRepository"}}]; \
+json.dump(c, open(p, "w"), indent=4)' && \
+    test -s /etc/pki/containers/arka.pub && test -s /etc/pki/containers/nizho.pub && \
+    python3 -c 'import json; d=json.load(open("/etc/containers/policy.json"))["transports"]["docker"]; \
+assert d["ghcr.io/thulasiramk-2310/arka"][0]["keyPath"]=="/etc/pki/containers/arka.pub"; \
+assert d["ghcr.io/nizho-os/nizho"][0]["keyPath"]=="/etc/pki/containers/nizho.pub"'
 RUN chmod 755 /usr/libexec/arkaos-oobe-apply /usr/libexec/arka-plasma-firstrun
 
 # Touchpads scroll the content with the fingers ("natural" scrolling), as on
@@ -824,7 +842,7 @@ COPY lockscreen/arka-lockscreen-patch.py /tmp/arka-lockscreen-patch.py
 RUN python3 /tmp/arka-lockscreen-patch.py && rm /tmp/arka-lockscreen-patch.py
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=arkaos/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=arkaos' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-wallpaper /usr/libexec/arka-windows-app /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/lib/greenboot/check/required.d/40-arkaos-services.sh /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/libexec/arka-network-settings /usr/libexec/arka-update-gate /usr/libexec/arka-meeting-wait /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
+    chmod 755 /usr/libexec/arka-apply-look /usr/libexec/arka-wallpaper /usr/libexec/arka-windows-app /usr/libexec/arka-arm-boot-counter /usr/libexec/arka-stale-trigger-check /usr/lib/greenboot/check/required.d/40-arkaos-services.sh /usr/libexec/arka-rtc-mode /usr/libexec/arka-hide-system-image /usr/libexec/arka-dns-after-clock /usr/libexec/arka-network-settings /usr/libexec/arka-update-gate /usr/libexec/arka-meeting-wait /usr/bin/arka-switch-to-nizho /usr/libexec/arka-back-from-nizho /usr/bin/firefox-sandbox /usr/bin/arka-convert /usr/bin/arka && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/bin/bootc upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-arkaos-no-auto-reboot.conf && \

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ArkaOS desktop after Nizho
+Comment=Once per user, puts the ArkaOS desktop settings back after coming back from Nizho
+Exec=/usr/libexec/arka-back-from-nizho
+OnlyShowIn=KDE;
+X-KDE-autostart-phase=2
+NoDisplay=true
