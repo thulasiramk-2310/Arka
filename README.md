@@ -14,6 +14,24 @@
 
 ---
 
+## ArkaOS is now Nizho
+
+ArkaOS has been renamed to Nizho. The project continues in the Nizho OS organization: **[github.com/nizho-os/nizho](https://github.com/nizho-os/nizho)**. This repository stays as the original.
+
+To move a computer that runs ArkaOS to Nizho:
+
+1. Update ArkaOS and restart, so the switch command is installed.
+2. Run `sudo arka-switch-to-nizho`. It compares the free space with an estimate, keeps ArkaOS as the previous system and prepares Nizho for the next restart. It never restarts the computer by itself.
+3. Restart when you're ready.
+
+On its first start Nizho keeps your documents and other personal files, Flatpak apps, saved Wi-Fi networks and account, and copies your Firefox profile (bookmarks, logins, history). At the first sign-in it sets Nizho's desktop layout and keeps a copy of your ArkaOS desktop files in `~/.local/share/nizho/from-arkaos/config-<date and time>`; the link `config-latest` points at the newest copy. If you go back to ArkaOS, the first sign-in puts that copy back and keeps the Nizho desktop files in `~/.local/share/arkaos/from-nizho/`. ArkaOS files that would clash with Nizho's are moved aside under `/var/lib/nizho/from-arkaos/`, not deleted.
+
+ArkaOS stays in the boot menu as the previous system. Changes made in Nizho (new passwords, Wi-Fi networks, Firefox history) are not carried back to it. Details: [Coming from ArkaOS](https://github.com/nizho-os/nizho#coming-from-arkaos).
+
+Not tested in a VM or on hardware yet.
+
+---
+
 ## What is ArkaOS?
 
 ArkaOS is a desktop Linux we are building around one idea: the privacy
@@ -56,7 +74,7 @@ So we can't show that every item on it was met.
 | Privacy Dashboard | Lists each setting and when it was last checked | VM |
 | Browser sandbox | Firefox runs inside bubblewrap | VM |
 | Permissions app | Switches for the direct grants of Flatpak apps | VM |
-| App Library (called Capsule in DP1) | App store front end for Flathub | VM |
+| App Library | App store front end for Flathub | VM |
 | KDE Plasma look | ArkaOS theme, icons, cursor, sounds, wallpaper | VM, two laptops |
 | Boot animation and login screen | Plymouth and SDDM themes | VM |
 | First-boot setup | Creates your account | VM |
@@ -604,12 +622,12 @@ indicators, not evidence of current protection or measured traffic.
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/dp1/capsule.png" width="49%" alt="ArkaOS App Library, called Capsule in DP1: first-party app grid plus an install catalog (Signal, Bitwarden, KeePassXC, ProtonVPN) served from Flathub"/>
+  <img src="assets/screenshots/dp1/capsule.png" width="49%" alt="ArkaOS App Library in DP1: first-party app grid plus an install catalog (Signal, Bitwarden, KeePassXC, ProtonVPN) served from Flathub"/>
   <img src="assets/screenshots/dp1/settings.png" width="49%" alt="ArkaOS Settings: General page with automatic login, ArkaOS version and hostname, and a category sidebar"/>
 </p>
 
 <p align="center"><em>Live DP1 captures (2026-07-11): first-boot wizard, Privacy Dashboard,
-Privacy Report, the app store (then called Capsule), and Settings.</em></p>
+Privacy Report, the App Library, and Settings.</em></p>
 
 </details>
 
