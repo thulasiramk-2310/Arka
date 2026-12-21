@@ -281,6 +281,18 @@ fn boxed_list() -> gtk4::ListBox {
     let list = gtk4::ListBox::new();
     list.set_selection_mode(gtk4::SelectionMode::None);
     list.add_css_class("boxed-list");
+    // Up and Down move on to the list above or below, as they do between a group's own rows.
+    list.connect_keynav_failed(|list, dir| {
+        let tab = match dir {
+            gtk4::DirectionType::Down => gtk4::DirectionType::TabForward,
+            gtk4::DirectionType::Up => gtk4::DirectionType::TabBackward,
+            _ => return glib::Propagation::Proceed,
+        };
+        match list.root() {
+            Some(root) if root.child_focus(tab) => glib::Propagation::Stop,
+            _ => glib::Propagation::Proceed,
+        }
+    });
     list
 }
 
@@ -306,6 +318,8 @@ fn populate_paired(group: &gtk4::ListBox) {
 
 fn make_paired_row(dev: &BtDevice, group: &gtk4::ListBox) -> adw::ActionRow {
     let row = adw::ActionRow::new();
+    // Device names are chosen by whoever owns the device: show them as text, never as markup.
+    row.set_use_markup(false);
     row.set_title(&dev.name);
     row.set_subtitle(&dev.addr);
 
@@ -377,6 +391,8 @@ fn make_paired_row(dev: &BtDevice, group: &gtk4::ListBox) -> adw::ActionRow {
 
 fn make_nearby_row(dev: &BtDevice, paired_group: &gtk4::ListBox) -> adw::ActionRow {
     let row = adw::ActionRow::new();
+    // Device names are chosen by whoever owns the device: show them as text, never as markup.
+    row.set_use_markup(false);
     row.set_title(&dev.name);
     row.set_subtitle(&dev.addr);
 
@@ -447,8 +463,15 @@ mod tests {
         assert!(code.contains("fn clear(list: &gtk4::ListBox) {\n    while let Some(child) = list.first_child() {"));
     }
 
+    /// GTK may only be used from the one thread that started it, so the display checks run as one test.
     #[test]
     #[ignore = "requires a display; run with xvfb-run and --ignored"]
+    fn display_checks() {
+        rows_are_cleared_and_a_group_child_is_not_a_row();
+        a_device_name_is_shown_as_text_not_markup();
+        down_on_the_last_row_moves_to_the_next_list();
+    }
+
     fn rows_are_cleared_and_a_group_child_is_not_a_row() {
         adw::init().expect("GTK display");
         let group = adw::PreferencesGroup::new();
@@ -462,6 +485,37 @@ mod tests {
         for _ in 0..3 { list.append(&adw::ActionRow::new()); }
         clear(&list);
         assert!(list.first_child().is_none());
-        assert_eq!(list.parent().and_then(|p| p.parent()).is_some(), true, "the list stays in the group");
+        assert!(list.ancestor(adw::PreferencesGroup::static_type()).as_ref() == Some(group.upcast_ref()), "the list stays in the group");
+    }
+
+    fn a_device_name_is_shown_as_text_not_markup() {
+        adw::init().expect("GTK display");
+        let dev = BtDevice { addr: "00:11:22:33:44:55".into(), name: "Tom & Jerry <b>".into(), connected: false, paired: true };
+        let list = boxed_list();
+        for row in [make_paired_row(&dev, &list), make_nearby_row(&dev, &list)] {
+            assert!(!row.uses_markup());
+            assert_eq!(row.title(), "Tom & Jerry <b>");
+        }
+    }
+
+    fn down_on_the_last_row_moves_to_the_next_list() {
+        adw::init().expect("GTK display");
+        let (first, second) = (boxed_list(), boxed_list());
+        let (a, b) = (adw::ActionRow::new(), adw::ActionRow::new());
+        first.append(&a);
+        second.append(&b);
+        let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        column.append(&first);
+        column.append(&second);
+        let window = gtk4::Window::new();
+        window.set_child(Some(&column));
+        window.present();
+        let ctx = glib::MainContext::default();
+        while ctx.iteration(false) {}
+        a.grab_focus();
+        let handled = first.emit_by_name::<bool>("keynav-failed", &[&gtk4::DirectionType::Down]);
+        assert!(handled);
+        assert!(b.has_focus(), "focus moves to the first row of the next list");
+        window.destroy();
     }
 }
