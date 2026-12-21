@@ -41,6 +41,11 @@ a:focus-visible, button:focus-visible, video:focus-visible { outline: 2px solid 
 .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
 .skip { position: absolute; left: -999px; } .skip:focus { left: 16px; top: 12px; background: var(--bg); padding: 8px 12px; z-index: 9; }
 
+.notice { background: var(--bg-2); border-bottom: 1px solid var(--line); }
+.notice .wrap { padding-top: 16px; padding-bottom: 16px; }
+.notice h2 { font-family: var(--sans); font-size: 17px; font-weight: 600; line-height: 24px; letter-spacing: 0; }
+.notice p { font-size: 15px; line-height: 24px; color: var(--ink-2); overflow-wrap: anywhere; }
+.notice a { color: var(--ink); }
 header.site { border-bottom: 1px solid var(--line); }
 header.site .wrap { display: flex; align-items: center; gap: 24px; height: 64px; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; text-decoration: none; }
@@ -146,6 +151,8 @@ main { overflow-x: clip; }
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
+
+<div class="notice" role="region" aria-label="Project renamed"><div class="wrap"><h2>ArkaOS is now Nizho</h2><p>ArkaOS has been renamed to Nizho. The project continues in the Nizho OS organization: <a href="https://github.com/nizho-os/nizho" rel="noopener">github.com/nizho-os/nizho</a></p></div></div>
 
 <header class="site">
   <div class="wrap">
@@ -257,7 +264,7 @@ main { overflow-x: clip; }
         <div class="row"><div><b>Dock, launcher and top bar</b><span>A dock at the bottom instead of a taskbar, a launcher with search behind the Meta key, and a top bar on every screen with the privacy status.</span></div><div class="state ok">Tested in a VM</div></div>
         <div class="row"><div><b>Night light and reduce motion</b><span>Warmer colours from 8 pm to 6 am on fixed times, so no location is asked for, and a switch that turns off most animations.</span></div><div class="state ok">Tested in a VM</div></div>
         <div class="row"><div><b>Keyboard shortcuts page</b><span>Meta+/ lists the shortcuts. In a VM we pressed 19 of the 24 listed shortcuts and they did what the page says; the rest were not checked.</span></div><div class="state ok">Tested in a VM</div></div>
-        <div class="row"><div><b>VARA and Git, if you want them</b><span>Under Advanced options, setup can install VARA, version control with undo and integrity checks, and set up Git. VARA’s Hub, a web view only this computer can reach, is off until you switch it on. This VARA version passed its own tests but hasn’t been tried inside ArkaOS yet.</span></div><div class="state test">Not yet in ArkaOS</div></div>
+        <div class="row"><div><b>VARA and Git, if you want them</b><span>Under Advanced options, setup can install VARA, version control with undo and integrity checks, and set up Git. VARA’s Hub, a web view only this computer can reach, is off until you switch it on. This VARA version passed its own tests but was not tried inside ArkaOS.</span></div><div class="state test">Not tested in ArkaOS</div></div>
         <div class="row"><div><b>Command-line tools and more apps</b><span>The App Library uses Flathub, which is added to your account at first login from a file in the image. For compilers and command-line tools, Toolbx and distrobox give you a container that shares your home folder; it is not a sandbox. <a href="https://github.com/thulasiramk-2310/Arka/blob/master/docs/INSTALLING-SOFTWARE.md">Where to install what</a>.</span></div><div class="state test">Toolbx tested in a VM</div></div>
       </div>
     </div>
@@ -294,7 +301,7 @@ main { overflow-x: clip; }
   <section id="honest">
     <div class="wrap">
       <h2>What we can show, and what we can’t</h2>
-      <p class="lead" style="margin-top:14px">Every item sits in exactly one column. We move something left only after testing it.</p>
+      <p class="lead" style="margin-top:14px">Every item sits in exactly one column. An item was moved left only after it had been tested.</p>
       <div class="cols">
         <div>
           <h3>Tested</h3>
@@ -304,26 +311,26 @@ main { overflow-x: clip; }
             <li>Read-only system files at runtime</li>
             <li>Going back to the previous version on its own after a broken update, keeping a good update, and going back by hand with one command (in a VM on 11 October 2026; the first two also on one real laptop on 12 October 2026)</li>
             <li>Booting from USB on one laptop (an earlier version)</li>
-            <li>Installed on a second laptop, an HP Victus 15, and in use since 11 December 2026. Found there: the built-in screen can stay black after sleep (fixed in Linux 7.4, which is being tested), and the battery drains while asleep (cause not known yet).</li>
+            <li>Installed on a second laptop, an HP Victus 15, and in use since 11 December 2026. Found there: the built-in screen can stay black after sleep (Linux 7.4 has a fix; ArkaOS has not been tested with that kernel), and the battery drains while asleep (cause not known).</li>
             <li>Installing next to Windows from our own installer, with Secure Boot on: on one laptop (Windows 11 Home, no BitLocker) on 21 November 2026, on a second laptop on 11 December 2026 (Secure Boot state not recorded there), and in virtual machines on every test run. Windows still starts. In the virtual machines, a check also confirms its partitions were not changed.</li>
             <li>Converting, shrinking and cleaning files, and the format and edit wheels (in a VM)</li>
           </ul>
         </div>
         <div>
-          <h3>Being tested</h3>
+          <h3>Being tested (in Nizho)</h3>
           <ul>
             <li>Updates and going back on real laptops</li>
             <li>More real laptops</li>
             <li>Unlocking the disk with the TPM chip and a PIN, with a recovery key shown once (in virtual machines so far)</li>
-            <li>The network changes of 28 and 29 November: a Wi-Fi address per network, the sign-in page pause, mDNS off by default, the two Settings switches. Automated tests and a VM capture so far, not a real computer.</li>
+            <li>The network changes of 28 and 29 November: a Wi-Fi address per network, the sign-in page pause. Automated tests and a VM capture so far, not a real computer.</li>
             <li>The newer file tools: annotate, split, join, bleep, and reading text from pictures</li>
-            <li>arka-pulse, which watches system health locally. Its predictions are estimates and it takes no action on its own.</li>
+            <li>nizho-pulse (arka-pulse here), which watches system health locally. Its predictions are estimates and it takes no action on its own.</li>
           </ul>
         </div>
         <div>
-          <h3>Not yet</h3>
+          <h3>Not available or not tried</h3>
           <ul>
-            <li>A downloadable installer. Ours is built and has installed ArkaOS on two laptops, but isn’t published yet.</li>
+            <li>A downloadable installer. Ours is built and has installed ArkaOS on two laptops, but is not published.</li>
             <li>Installing next to Windows when BitLocker is on</li>
             <li>Secure Boot with ArkaOS’s own keys</li>
             <li>Support for a wide range of hardware</li>
@@ -337,7 +344,7 @@ main { overflow-x: clip; }
   <section id="try">
     <div class="wrap">
       <h2>Try it</h2>
-      <p class="lead" style="margin-top:14px">There’s no installer to download yet. A virtual machine is the safest way to look around.</p>
+      <p class="lead" style="margin-top:14px">There’s no installer to download. A virtual machine is the easiest way to look around.</p>
       <div class="try">
         <div>
           <h3>In a virtual machine</h3>
