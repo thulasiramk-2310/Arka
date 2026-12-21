@@ -19,9 +19,13 @@ NIZHO_REPO = "ghcr.io/nizho-os/nizho"
 TAG_RE = re.compile(r"^(latest|candidate(-[0-9a-f]{7,40})?)$")
 MIB = 1024 * 1024
 GIB = 1024 * MIB
-# Not measured yet: the first VM run replaces these two numbers with measured ones.
-DEFAULT_PULL_BYTES = 8 * GIB
-LAYER_FACTOR = 2.5
+# One VM run, 21 Dec (ArkaOS candidate-9870a24 to Nizho candidate-1505cd6, layers 4.69 GiB compressed): about
+# 3.5 GB received, and used space grew by 2.1 GiB (df, measured after the restart into Nizho; the peak during the
+# pull was not measured). 1.5 times the compressed layers is an estimate from this one run; a disk that shares
+# fewer files with Nizho was not measured and may need more. DEFAULT_PULL_BYTES is used when the layers cannot
+# be read.
+DEFAULT_PULL_BYTES = 7 * GIB
+LAYER_FACTOR = 1.5
 MARGIN_BYTES = 2 * GIB
 BOOT_MIN_BYTES = 300 * MIB
 

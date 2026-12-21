@@ -169,17 +169,23 @@ case "$last" in /boot) echo "$BOOT_FREE" ;; *) echo "$ROOT_FREE" ;; esac
         self.assertNotIn("ostree admin pin 0", calls)
 
     def test_firefox_profile_size_counts(self):
-        # default need = 8 + 2 GiB; profile of 300 MB pushes it over a 10.1 GiB disk
-        ok, _ = self.run_helper(root_free=int(10.1 * GIB))
+        # default need = 7 + 2 GiB; profile of 300 MB pushes it over a 9.1 GiB disk
+        ok, _ = self.run_helper(root_free=int(9.1 * GIB))
         self.assertEqual(ok.returncode, 0, ok.stderr)
-        proc, calls = self.run_helper(root_free=int(10.1 * GIB), firefox_mb=300)
+        proc, calls = self.run_helper(root_free=int(9.1 * GIB), firefox_mb=300)
         self.assertEqual(proc.returncode, 2)
 
     def test_skopeo_layer_sizes_used(self):
         manifest = json.dumps({"layers": [{"size": 1 * GIB}, {"size": 1 * GIB}]})
-        proc, _ = self.run_helper(root_free=int(6.9 * GIB), skopeo=manifest)  # 2 GiB*2.5 + 2 = 7 GiB
+        proc, _ = self.run_helper(root_free=int(4.9 * GIB), skopeo=manifest)  # 2 GiB*1.5 + 2 = 5 GiB
         self.assertEqual(proc.returncode, 2)
-        proc, _ = self.run_helper(root_free=int(7.1 * GIB), skopeo=manifest)
+        proc, _ = self.run_helper(root_free=int(5.1 * GIB), skopeo=manifest)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_the_measured_image_fits_the_disk_the_vm_test_had(self):
+        # 21 Dec VM: layers 4.69 GiB, 10.1 GB free; the old factor asked for 13.8 GB and refused
+        manifest = json.dumps({"layers": [{"size": int(4.69 * GIB)}]})
+        proc, _ = self.run_helper(root_free=int(10.1 * 10 ** 9), skopeo=manifest)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_refuses_low_boot_space(self):
