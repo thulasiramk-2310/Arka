@@ -190,6 +190,13 @@ fn build_ui(app: &adw::Application) {
     nearby_group.set_title("Nearby Devices");
     nearby_group.set_visible(false);
 
+    // The rows live in a list of our own inside each group: a group's own first child is its
+    // internal box, not a row, so clearing a group by its children never ends (the window hung).
+    let paired_list = boxed_list();
+    paired_group.add(&paired_list);
+    let nearby_list = boxed_list();
+    nearby_group.add(&nearby_list);
+
     content.append(&paired_group);
     content.append(&nearby_group);
     scroll.set_child(Some(&content));
@@ -200,7 +207,7 @@ fn build_ui(app: &adw::Application) {
     window.set_content(Some(&toolbar));
 
     // Populate paired devices
-    populate_paired(&paired_group);
+    populate_paired(&paired_list);
 
     // Power switch
     let content_ref = content.clone();
@@ -211,8 +218,9 @@ fn build_ui(app: &adw::Application) {
     content.set_sensitive(powered);
 
     // Scan button — non-blocking: start scan, show spinner for 5s, read results
-    let paired_ref = paired_group.clone();
-    let nearby_ref = nearby_group.clone();
+    let paired_ref = paired_list.clone();
+    let nearby_ref = nearby_list.clone();
+    let nearby_group_ref = nearby_group.clone();
     let scan_ref = scan_btn.clone();
     scan_btn.connect_clicked(move |_| {
         scan_ref.set_sensitive(false);
@@ -220,18 +228,19 @@ fn build_ui(app: &adw::Application) {
         spinner.start();
         scan_ref.set_child(Some(&spinner));
 
-        while let Some(child) = nearby_ref.first_child() { nearby_ref.remove(&child); }
+        clear(&nearby_ref);
 
         bt_start_scan();
 
         let nearby_ref2 = nearby_ref.clone();
+        let nearby_group2 = nearby_group_ref.clone();
         let paired_ref2 = paired_ref.clone();
         let scan_ref2 = scan_ref.clone();
         glib::timeout_add_seconds_local(5, move || {
             bt_stop_scan();
             let devices = bt_scan_results();
 
-            while let Some(child) = paired_ref2.first_child() { paired_ref2.remove(&child); }
+            clear(&paired_ref2);
             populate_paired(&paired_ref2);
 
             let unpaired: Vec<_> = devices.iter().filter(|d| !d.paired).cloned().collect();
@@ -239,13 +248,13 @@ fn build_ui(app: &adw::Application) {
                 let row = adw::ActionRow::new();
                 row.set_title("No new devices found");
                 row.set_subtitle("Make sure the device is in pairing mode");
-                nearby_ref2.add(&row);
+                nearby_ref2.append(&row);
             } else {
                 for dev in &unpaired {
-                    nearby_ref2.add(&make_nearby_row(dev, &paired_ref2));
+                    nearby_ref2.append(&make_nearby_row(dev, &paired_ref2));
                 }
             }
-            nearby_ref2.set_visible(true);
+            nearby_group2.set_visible(true);
 
             scan_ref2.set_sensitive(true);
             scan_ref2.set_child(gtk4::Widget::NONE);
@@ -267,21 +276,35 @@ fn build_ui(app: &adw::Application) {
     arka_shell_common::theme::preview_shot(&window);
 }
 
-fn populate_paired(group: &adw::PreferencesGroup) {
+/// A list styled like a preferences group's own rows, which can be emptied child by child.
+fn boxed_list() -> gtk4::ListBox {
+    let list = gtk4::ListBox::new();
+    list.set_selection_mode(gtk4::SelectionMode::None);
+    list.add_css_class("boxed-list");
+    list
+}
+
+fn clear(list: &gtk4::ListBox) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+}
+
+fn populate_paired(group: &gtk4::ListBox) {
     let devices = bt_list_devices();
     if devices.is_empty() {
         let row = adw::ActionRow::new();
         row.set_title("No paired devices");
         row.set_subtitle("Click the refresh button to scan");
-        group.add(&row);
+        group.append(&row);
         return;
     }
     for dev in devices {
-        group.add(&make_paired_row(&dev, group));
+        group.append(&make_paired_row(&dev, group));
     }
 }
 
-fn make_paired_row(dev: &BtDevice, group: &adw::PreferencesGroup) -> adw::ActionRow {
+fn make_paired_row(dev: &BtDevice, group: &gtk4::ListBox) -> adw::ActionRow {
     let row = adw::ActionRow::new();
     row.set_title(&dev.name);
     row.set_subtitle(&dev.addr);
@@ -317,9 +340,7 @@ fn make_paired_row(dev: &BtDevice, group: &adw::PreferencesGroup) -> adw::Action
         // Refresh after short delay
         let group2 = group_ref.clone();
         glib::timeout_add_seconds_local(2, move || {
-            while let Some(child) = group2.first_child() {
-                group2.remove(&child);
-            }
+            clear(&group2);
             populate_paired(&group2);
             glib::ControlFlow::Break
         });
@@ -342,9 +363,7 @@ fn make_paired_row(dev: &BtDevice, group: &adw::PreferencesGroup) -> adw::Action
         bt_remove(&addr2);
         let group4 = group3.clone();
         glib::timeout_add_seconds_local(1, move || {
-            while let Some(child) = group4.first_child() {
-                group4.remove(&child);
-            }
+            clear(&group4);
             populate_paired(&group4);
             glib::ControlFlow::Break
         });
@@ -356,7 +375,7 @@ fn make_paired_row(dev: &BtDevice, group: &adw::PreferencesGroup) -> adw::Action
     row
 }
 
-fn make_nearby_row(dev: &BtDevice, paired_group: &adw::PreferencesGroup) -> adw::ActionRow {
+fn make_nearby_row(dev: &BtDevice, paired_group: &gtk4::ListBox) -> adw::ActionRow {
     let row = adw::ActionRow::new();
     row.set_title(&dev.name);
     row.set_subtitle(&dev.addr);
@@ -383,9 +402,7 @@ fn make_nearby_row(dev: &BtDevice, paired_group: &adw::PreferencesGroup) -> adw:
         bt_connect(&addr);
         let paired2 = paired_ref.clone();
         glib::timeout_add_seconds_local(3, move || {
-            while let Some(child) = paired2.first_child() {
-                paired2.remove(&child);
-            }
+            clear(&paired2);
             populate_paired(&paired2);
             glib::ControlFlow::Break
         });
@@ -412,5 +429,39 @@ fn bt_device_icon(name: &str) -> &'static str {
         "input-gaming-symbolic"
     } else {
         "bluetooth-symbolic"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Emptying a preferences group by its children never ends: its first child is its internal
+    /// box, which `remove` refuses (a critical, not an error), so the loop spins and the window hangs.
+    /// Only `clear` may empty a container child by child, and it takes a plain list.
+    #[test]
+    fn only_clear_empties_a_container_by_its_children() {
+        let src = include_str!("main.rs");
+        let code = src.split("#[cfg(test)]").next().unwrap();
+        assert_eq!(code.matches(".first_child()").count(), 1, "empty containers with clear()");
+        assert!(code.contains("fn clear(list: &gtk4::ListBox) {\n    while let Some(child) = list.first_child() {"));
+    }
+
+    #[test]
+    #[ignore = "requires a display; run with xvfb-run and --ignored"]
+    fn rows_are_cleared_and_a_group_child_is_not_a_row() {
+        adw::init().expect("GTK display");
+        let group = adw::PreferencesGroup::new();
+        let row = adw::ActionRow::new();
+        group.add(&row);
+        // The root cause: what a group reports as its first child is not the row added to it.
+        assert_ne!(group.first_child().as_ref(), Some(row.upcast_ref::<gtk4::Widget>()));
+
+        let list = boxed_list();
+        group.add(&list);
+        for _ in 0..3 { list.append(&adw::ActionRow::new()); }
+        clear(&list);
+        assert!(list.first_child().is_none());
+        assert_eq!(list.parent().and_then(|p| p.parent()).is_some(), true, "the list stays in the group");
     }
 }
